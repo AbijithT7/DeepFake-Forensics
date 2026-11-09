@@ -15,7 +15,9 @@ Endpoints:
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
@@ -37,6 +39,7 @@ from src.api.schemas import (
 from src.image_detection.inference import (
     DEFAULT_UNCERTAINTY_THRESHOLD,
     DeepFakeInferenceEngine,
+    ImageTooLargeError,
     InvalidImageError,
 )
 
@@ -58,6 +61,45 @@ SUPPORTED_MIME_TYPES = {
     "image/x-ms-bmp",
     "application/octet-stream",
 }
+
+DEFAULT_MAX_UPLOAD_BYTES = int(os.environ.get("MAX_UPLOAD_BYTES", 15 * 1024 * 1024))  # 15 MB
+DEFAULT_MAX_IMAGE_PIXELS = int(os.environ.get("MAX_IMAGE_PIXELS", 40_000_000))       # 40 MP
+DEFAULT_MAX_CONCURRENCY = int(os.environ.get("MAX_CONCURRENCY", "1"))
+DEFAULT_MAX_QUEUE_SIZE = int(os.environ.get("MAX_QUEUE_SIZE", "10"))
+
+
+class InferenceConcurrencyLimiter:
+    """Manages bounded concurrency and queued requests for inference off the event loop."""
+
+    def __init__(self, max_concurrency: int = DEFAULT_MAX_CONCURRENCY, max_queue: int = DEFAULT_MAX_QUEUE_SIZE):
+        self.max_concurrency = max_concurrency
+        self.max_queue = max_queue
+        self.semaphore = asyncio.Semaphore(max_concurrency)
+        self.in_flight = 0
+        self._lock = asyncio.Lock()
+
+    async def acquire(self) -> bool:
+        async with self._lock:
+            if self.in_flight >= (self.max_concurrency + self.max_queue):
+                return False
+            self.in_flight += 1
+            return True
+
+    def release(self) -> None:
+        self.in_flight = max(0, self.in_flight - 1)
+
+
+_limiter: Optional[InferenceConcurrencyLimiter] = None
+
+
+def get_limiter() -> InferenceConcurrencyLimiter:
+    global _limiter
+    if _limiter is None:
+        _limiter = InferenceConcurrencyLimiter(
+            max_concurrency=DEFAULT_MAX_CONCURRENCY,
+            max_queue=DEFAULT_MAX_QUEUE_SIZE,
+        )
+    return _limiter
 
 
 @asynccontextmanager
@@ -281,6 +323,7 @@ async def models_info(engine: DeepFakeInferenceEngine = Depends(get_engine)):
     tags=["Inference"],
 )
 async def predict_image_upload(
+    request: Request,
     file: UploadFile = File(..., description="Image file to analyze (JPEG, PNG, WEBP, BMP)"),
     uncertainty_threshold: float = Query(
         DEFAULT_UNCERTAINTY_THRESHOLD,
@@ -308,7 +351,22 @@ async def predict_image_upload(
     6. Computes standard Grad-CAM visual explainability.
     7. Returns structured predictions with uncertainty thresholding.
     """
-    # 1. Validate file extension if filename is present
+    # 1. Validate Content-Length header if present
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > DEFAULT_MAX_UPLOAD_BYTES:
+                raise HTTPException(
+                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    detail=(
+                        f"Upload size ({content_length} bytes) exceeds the maximum allowed limit "
+                        f"of {DEFAULT_MAX_UPLOAD_BYTES} bytes (15 MB)."
+                    ),
+                )
+        except ValueError:
+            pass
+
+    # 2. Validate file extension if filename is present
     filename = file.filename or ""
     suffix = Path(filename).suffix.lower()
     if suffix and suffix not in SUPPORTED_EXTENSIONS:
@@ -320,7 +378,7 @@ async def predict_image_upload(
             ),
         )
 
-    # 2. Validate MIME type if provided and not generic
+    # 3. Validate MIME type if provided and not generic
     if file.content_type and file.content_type not in SUPPORTED_MIME_TYPES:
         if not file.content_type.startswith("image/"):
             raise HTTPException(
@@ -328,7 +386,7 @@ async def predict_image_upload(
                 detail=f"Uploaded file MIME type '{file.content_type}' is not a recognized image format.",
             )
 
-    # 3. Read image bytes
+    # 4. Read image bytes and enforce payload limit
     try:
         image_bytes = await file.read()
     except Exception as err:
@@ -343,14 +401,39 @@ async def predict_image_upload(
             detail="Uploaded file is empty (0 bytes).",
         )
 
-    # 4. Perform inference
+    if len(image_bytes) > DEFAULT_MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=(
+                f"Upload payload size ({len(image_bytes)} bytes) exceeds the maximum allowed limit "
+                f"of {DEFAULT_MAX_UPLOAD_BYTES} bytes (15 MB)."
+            ),
+        )
+
+    # 5. Acquire concurrency slot (bounded semaphore + queue limit)
+    limiter = get_limiter()
+    if not await limiter.acquire():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Server inference queue is currently at maximum capacity. Please retry shortly.",
+            headers={"Retry-After": "5"},
+        )
+
+    # 6. Perform inference off the async event loop
     try:
         should_gradcam = bool(explain) if explain is not None else bool(include_gradcam)
-        result = engine.predict_image(
-            image_input=image_bytes,
-            model_name="efficientnet",
-            uncertainty_threshold=uncertainty_threshold,
-            include_gradcam=should_gradcam,
+        async with limiter.semaphore:
+            result = await asyncio.to_thread(
+                engine.predict_image,
+                image_input=image_bytes,
+                model_name="efficientnet",
+                uncertainty_threshold=uncertainty_threshold,
+                include_gradcam=should_gradcam,
+            )
+    except ImageTooLargeError as err:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(err),
         )
     except InvalidImageError as err:
         raise HTTPException(
@@ -368,6 +451,8 @@ async def predict_image_upload(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Inference execution failed: {err}",
         )
+    finally:
+        limiter.release()
 
     return result.to_dict()
 

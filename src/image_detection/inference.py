@@ -169,6 +169,14 @@ class InvalidImageError(ValueError):
     pass
 
 
+class ImageTooLargeError(InvalidImageError):
+    """Raised when decoded image pixel dimensions or size exceed safety limits."""
+    pass
+
+
+DEFAULT_MAX_IMAGE_PIXELS = int(os.environ.get("MAX_IMAGE_PIXELS", 40_000_000))  # 40 MP
+
+
 def load_verdict_config(config_path: Optional[Union[str, Path]] = None) -> Dict[str, Any]:
     """Load verdict configuration JSON with fallback defaults."""
     cfg_file = Path(config_path or os.environ.get("VERDICT_CONFIG_PATH") or DEFAULT_VERDICT_CONFIG_PATH)
@@ -905,8 +913,17 @@ class DeepFakeInferenceEngine:
                     raise InvalidImageError(f"Image file is empty (0 bytes): {img_path}")
                 try:
                     with Image.open(img_path) as raw:
+                        w, h = raw.size
+                        if w * h > DEFAULT_MAX_IMAGE_PIXELS:
+                            raise ImageTooLargeError(
+                                f"Image dimensions ({w}x{h} = {w * h} pixels) exceed maximum allowed limit of {DEFAULT_MAX_IMAGE_PIXELS} pixels (40 MP)."
+                            )
                         raw.load()
                         pil_raw = raw.copy()
+                except ImageTooLargeError:
+                    raise
+                except Image.DecompressionBombError as dbe:
+                    raise ImageTooLargeError(f"Decompression bomb detected: {dbe}") from dbe
                 except Exception as open_err:
                     raise InvalidImageError(f"Could not open or decode image: {open_err}") from open_err
 
@@ -915,8 +932,17 @@ class DeepFakeInferenceEngine:
                     raise InvalidImageError("Uploaded image payload is empty (0 bytes)")
                 try:
                     with Image.open(io.BytesIO(image_input)) as raw:
+                        w, h = raw.size
+                        if w * h > DEFAULT_MAX_IMAGE_PIXELS:
+                            raise ImageTooLargeError(
+                                f"Image dimensions ({w}x{h} = {w * h} pixels) exceed maximum allowed limit of {DEFAULT_MAX_IMAGE_PIXELS} pixels (40 MP)."
+                            )
                         raw.load()
                         pil_raw = raw.copy()
+                except ImageTooLargeError:
+                    raise
+                except Image.DecompressionBombError as dbe:
+                    raise ImageTooLargeError(f"Decompression bomb detected: {dbe}") from dbe
                 except Exception as open_err:
                     raise InvalidImageError(f"Could not decode image from byte payload: {open_err}") from open_err
 
@@ -926,11 +952,21 @@ class DeepFakeInferenceEngine:
                 return self.validate_and_read_image(bytes_data)
 
             elif isinstance(image_input, Image.Image):
+                w, h = image_input.size
+                if w * h > DEFAULT_MAX_IMAGE_PIXELS:
+                    raise ImageTooLargeError(
+                        f"Image dimensions ({w}x{h} = {w * h} pixels) exceed maximum allowed limit of {DEFAULT_MAX_IMAGE_PIXELS} pixels (40 MP)."
+                    )
                 pil_raw = image_input.copy()
 
             elif isinstance(image_input, np.ndarray):
                 if image_input.size == 0:
                     raise InvalidImageError("Provided numpy image array is empty")
+                h, w = image_input.shape[:2]
+                if w * h > DEFAULT_MAX_IMAGE_PIXELS:
+                    raise ImageTooLargeError(
+                        f"Image dimensions ({w}x{h} = {w * h} pixels) exceed maximum allowed limit of {DEFAULT_MAX_IMAGE_PIXELS} pixels (40 MP)."
+                    )
                 if len(image_input.shape) == 2:
                     pil_raw = Image.fromarray(image_input)
                 elif len(image_input.shape) == 3 and image_input.shape[2] == 3:
