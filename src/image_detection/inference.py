@@ -741,7 +741,12 @@ class DeepFakeInferenceEngine:
 
         # Verdict engine configuration (v3 Specialist-Any-FAKE vs legacy)
         self.verdict_config = load_verdict_config(verdict_config_path)
-        self.active_engine = os.environ.get("VERDICT_ENGINE") or self.verdict_config.get("active_engine", "v3")
+        configured_engine = os.environ.get("VERDICT_ENGINE") or self.verdict_config.get("active_engine", "v3")
+        if configured_engine not in ("v3", "legacy"):
+            raise ValueError(
+                f"Unknown verdict engine '{configured_engine}'. Supported engine: 'v3' (legacy also available)."
+            )
+        self.active_engine = configured_engine
         self.allow_real = bool(self.verdict_config.get("allow_real", False))
         self.v3_thresholds = {k: float(v) for k, v in self.verdict_config.get("thresholds", {}).items()}
         self.preprocessing_config = self.verdict_config.get("preprocessing", {})

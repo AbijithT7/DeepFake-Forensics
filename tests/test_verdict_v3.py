@@ -269,6 +269,46 @@ class TestVerdictEngineV3(unittest.TestCase):
         self.assertNotEqual(res["verdict"], "REAL")
         self.assertEqual(res["reason"], "no_high_confidence_fake_signal")
 
+    def test_unknown_engine_rejected_at_initialization(self):
+        """Requirement 1: Reject unknown engine names at startup with clear error (no fallthrough to legacy)."""
+        with patch.dict(os.environ, {"VERDICT_ENGINE": "unknown_v99"}):
+            with self.assertRaises(ValueError) as ctx:
+                DeepFakeInferenceEngine(auto_load=False, load_router=False)
+            self.assertIn("Unknown verdict engine", str(ctx.exception))
+
+    def test_health_endpoint_returns_engine_id_and_load_status(self):
+        """Requirement 1: /health returns the engine id and each model's load status."""
+        from src.api.app import get_engine
+        mock_engine = MagicMock()
+        mock_engine.active_engine = "v3"
+        mock_engine.is_ready = True
+        mock_engine.primary_model = object()
+        mock_engine.secondary_model = object()
+        mock_engine.community_vit_model = object()
+        mock_engine.sbi_model = object()
+        mock_engine.hybrid_srm_model = object()
+        mock_engine.image_type_router = object()
+        mock_engine.routing_policy = "safeguard"
+        mock_engine.safeguard_confidence_threshold = 0.85
+        mock_engine.shadow_mode = True
+        mock_engine.device = "cpu"
+        app.dependency_overrides[get_engine] = lambda: mock_engine
+        try:
+            client = TestClient(app)
+            response = client.get("/health")
+        finally:
+            app.dependency_overrides.clear()
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertIn("active_verdict_engine", data)
+        self.assertEqual(data["active_verdict_engine"], "v3")
+        self.assertIn("primary_model_loaded", data)
+        self.assertIn("secondary_model_loaded", data)
+        self.assertIn("community_vit_loaded", data)
+        self.assertIn("sbi_loaded", data)
+        self.assertIn("hybrid_srm_loaded", data)
+        self.assertIn("all_specialists_loaded", data)
+
 
 if __name__ == "__main__":
     unittest.main()

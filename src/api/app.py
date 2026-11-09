@@ -146,9 +146,20 @@ async def health_check(engine: DeepFakeInferenceEngine = Depends(get_engine)):
     """
     is_primary_ready = engine.primary_model is not None
     overall_status = "healthy" if engine.is_ready else "degraded"
+    all_loaded = all(
+        [
+            is_primary_ready,
+            engine.secondary_model is not None,
+            engine.community_vit_model is not None,
+            engine.sbi_model is not None,
+            engine.hybrid_srm_model is not None,
+        ]
+    )
 
     return HealthResponseSchema(
         status=overall_status,
+        active_verdict_engine=getattr(engine, "active_engine", "v3"),
+        all_specialists_loaded=all_loaded,
         primary_model_loaded=is_primary_ready,
         secondary_model_loaded=engine.secondary_model is not None,
         community_vit_loaded=engine.community_vit_model is not None,
