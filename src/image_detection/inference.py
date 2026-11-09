@@ -1085,14 +1085,76 @@ class DeepFakeInferenceEngine:
             router_conf,
         )
 
-        # 2. Detect and crop faces using SCRFD
+        # 2. Run whole-image ViT specialists once per upload (before face loop)
+        vit_whole_image_result: Optional[Dict[str, Any]] = None
+        if self.secondary_model is not None and (self.active_engine == "v3" and self.vit_uncropped):
+            try:
+                vit_whole_image_result = dict(self.secondary_model.predict(pil_img))
+                vit_whole_image_result.update({
+                    "loaded": True,
+                    "preprocessing": "ViTImageProcessor on full uncropped image",
+                })
+            except Exception as vit_err:
+                logger.warning(f"Whole-image ViT inference failed: {vit_err}")
+                vit_whole_image_result = {
+                    "label": "INCONCLUSIVE",
+                    "score": None,
+                    "reason": str(vit_err),
+                    "loaded": False,
+                }
+        elif self.secondary_model is None:
+            vit_whole_image_result = {
+                "label": "INCONCLUSIVE",
+                "score": None,
+                "reason": "secondary_model_unavailable",
+                "loaded": False,
+            }
+
+        community_vit_whole_image_result: Optional[Dict[str, Any]] = None
+        if self.community_vit_model is not None and (self.active_engine == "v3" and self.community_vit_uncropped):
+            try:
+                community_vit_whole_image_result = dict(self.community_vit_model.predict(pil_img))
+                community_vit_whole_image_result.update({
+                    "loaded": True,
+                    "preprocessing": "CLIP processor on full uncropped image (shortest-edge 440 + center-crop 384)",
+                })
+            except Exception as cv_err:
+                logger.warning(f"Whole-image Community ViT inference failed: {cv_err}")
+                community_vit_whole_image_result = {
+                    "label": "INCONCLUSIVE",
+                    "score": None,
+                    "reason": str(cv_err),
+                    "loaded": False,
+                }
+        elif self.community_vit_model is None:
+            community_vit_whole_image_result = {
+                "label": "INCONCLUSIVE",
+                "score": None,
+                "reason": "community_vit_unavailable",
+                "loaded": False,
+            }
+
+        # Collect available whole-image scores
+        whole_image_scores: Dict[str, float] = {}
+        for m_key, r_dict in [("vit", vit_whole_image_result), ("community_vit", community_vit_whole_image_result)]:
+            if r_dict and r_dict.get("loaded") and not r_dict.get("error"):
+                probs = r_dict.get("probabilities")
+                if probs and "FAKE" in probs:
+                    try:
+                        s_val = float(probs["FAKE"])
+                        if not (math.isnan(s_val) or math.isinf(s_val) or s_val < 0.0 or s_val > 1.0):
+                            whole_image_scores[m_key] = s_val
+                    except (ValueError, TypeError):
+                        pass
+
+        # 3. Detect and crop faces using SCRFD
         face_artifacts = self.detect_and_crop_faces(cv_img)
         self.crop_artifacts = {art.face_id: art for art in face_artifacts}
 
         display_model_name = "EfficientNet-B0"
         checkpoint_str = str(self.primary_checkpoint)
 
-        # 3. Case A: No faces detected in image -> INCONCLUSIVE
+        # 4. Case A: No faces detected in image -> INCONCLUSIVE
         if len(face_artifacts) == 0:
             logger.info("No face detected in image; returning INCONCLUSIVE.")
             shadow_routing_data = {
@@ -1124,11 +1186,13 @@ class DeepFakeInferenceEngine:
                 "shadow_mode": True,
             }
             if self.active_engine == "v3":
+                no_face_available = dict(whole_image_scores)
+                no_face_unavailable = [k for k in self.v3_thresholds.keys() if k not in no_face_available]
                 v3_no_face = {
                     "verdict": "INCONCLUSIVE",
                     "reason": "no_usable_face",
-                    "available_scores": {},
-                    "unavailable_models": list(self.v3_thresholds.keys()),
+                    "available_scores": no_face_available,
+                    "unavailable_models": no_face_unavailable,
                     "triggering_models": [],
                     "triggering_scores": {},
                     "primary_trigger": None,
@@ -1161,8 +1225,8 @@ class DeepFakeInferenceEngine:
                             gradcam_heatmap_base64=None,
                             gradcam_overlay_base64=None,
                             efficientnet=None,
-                            vit=None,
-                            community_vit=None,
+                            vit=vit_whole_image_result,
+                            community_vit=community_vit_whole_image_result,
                             sbi=None,
                             hybrid_srm=None,
                             fusion={"label": "INCONCLUSIVE", "score": None, "reason": "no_usable_face"},
@@ -1171,8 +1235,8 @@ class DeepFakeInferenceEngine:
                             verdict_source="specialist_any_fake_v3",
                             verdict_engine="v3",
                             verdict_reason="no_usable_face",
-                            available_scores={},
-                            unavailable_models=list(self.v3_thresholds.keys()),
+                            available_scores=no_face_available,
+                            unavailable_models=no_face_unavailable,
                             triggering_models=[],
                             triggering_scores={},
                             primary_trigger=None,
@@ -1230,10 +1294,27 @@ class DeepFakeInferenceEngine:
                 shadow_routing=shadow_routing_data,
             )
 
-        # 4. Case B: Faces detected -> process each face crop independently
+        # 5. Case B: Faces detected -> process face crops
         transform = get_efficientnet_transform()
         predictions: List[FacePrediction] = []
         self.primary_model.eval()
+
+        # Batch usable face crops for EfficientNet-B0
+        usable_arts = [a for a in face_artifacts if a.is_usable and a.crop_pil is not None]
+        usable_effnet_outputs: Dict[int, Tuple[torch.Tensor, torch.Tensor, Dict[str, float]]] = {}
+        if usable_arts:
+            effnet_tensors = [transform(a.crop_pil) for a in usable_arts]
+            effnet_batch = torch.stack(effnet_tensors).to(self.device)
+            self.last_received_tensor_shape = tuple(effnet_batch.shape)
+            with torch.no_grad():
+                batch_logits = self.primary_model(effnet_batch)
+                batch_probs = F.softmax(batch_logits, dim=1)
+            for b_idx, a in enumerate(usable_arts):
+                l_dict = {
+                    "FAKE": round(float(batch_logits[b_idx][0].item()), 4),
+                    "REAL": round(float(batch_logits[b_idx][1].item()), 4),
+                }
+                usable_effnet_outputs[a.face_id] = (batch_logits[b_idx], batch_probs[b_idx], l_dict)
 
         for art in face_artifacts:
             # Quality and visibility check
@@ -1271,11 +1352,13 @@ class DeepFakeInferenceEngine:
                     "shadow_mode": True,
                 }
                 if self.active_engine == "v3":
+                    unusable_available = dict(whole_image_scores)
+                    unusable_unavailable = [k for k in self.v3_thresholds.keys() if k not in unusable_available]
                     v3_unusable = {
                         "verdict": "INCONCLUSIVE",
                         "reason": "no_usable_face",
-                        "available_scores": {},
-                        "unavailable_models": list(self.v3_thresholds.keys()),
+                        "available_scores": unusable_available,
+                        "unavailable_models": unusable_unavailable,
                         "triggering_models": [],
                         "triggering_scores": {},
                         "primary_trigger": None,
@@ -1298,8 +1381,8 @@ class DeepFakeInferenceEngine:
                             gradcam_heatmap_base64=None,
                             gradcam_overlay_base64=None,
                             efficientnet=None,
-                            vit=None,
-                            community_vit=None,
+                            vit=vit_whole_image_result,
+                            community_vit=community_vit_whole_image_result,
                             sbi=None,
                             hybrid_srm=None,
                             fusion={"label": "INCONCLUSIVE", "score": None, "reason": "no_usable_face"},
@@ -1308,8 +1391,8 @@ class DeepFakeInferenceEngine:
                             verdict_source="specialist_any_fake_v3",
                             verdict_engine="v3",
                             verdict_reason="no_usable_face",
-                            available_scores={},
-                            unavailable_models=list(self.v3_thresholds.keys()),
+                            available_scores=unusable_available,
+                            unavailable_models=unusable_unavailable,
                             triggering_models=[],
                             triggering_scores={},
                             primary_trigger=None,
@@ -1355,20 +1438,13 @@ class DeepFakeInferenceEngine:
                 )
                 continue
 
-            # Crop is strictly resized to 224x224 and normalized for EfficientNet-B0
-            tensor = transform(art.crop_pil).unsqueeze(0).to(self.device)
-            self.last_received_tensor_shape = tuple(tensor.shape)
-
-            with torch.no_grad():
-                logits = self.primary_model(tensor)
-                probs = F.softmax(logits, dim=1)[0]
-                raw_logits_dict = {
-                    "FAKE": round(float(logits[0][0].item()), 4),
-                    "REAL": round(float(logits[0][1].item()), 4),
-                }
-
-            prob_fake = float(probs[0].item())
-            prob_real = float(probs[1].item())
+            if art.face_id in usable_effnet_outputs:
+                logits_1d, probs_1d, raw_logits_dict = usable_effnet_outputs[art.face_id]
+                prob_fake = float(probs_1d[0].item())
+                prob_real = float(probs_1d[1].item())
+            else:
+                prob_fake, prob_real = 0.5, 0.5
+                raw_logits_dict = {"FAKE": 0.0, "REAL": 0.0}
 
             efficientnet_label = "REAL" if prob_real >= prob_fake else "FAKE"
             efficientnet_score = max(prob_real, prob_fake)
@@ -1381,39 +1457,20 @@ class DeepFakeInferenceEngine:
                 "preprocessing": "224x224 RGB, ImageNet mean/std normalization",
             }
 
-            vit_result: Optional[Dict[str, Any]] = None
-            vit_input = (
-                pil_img
-                if (self.active_engine == "v3" and self.vit_uncropped)
-                else art.crop_pil
-            )
-            vit_prep = (
-                "ViTImageProcessor on full uncropped image"
-                if (self.active_engine == "v3" and self.vit_uncropped)
-                else "ViTImageProcessor on the same SCRFD face crop"
-            )
-            if self.secondary_model is not None:
-                try:
-                    vit_result = dict(self.secondary_model.predict(vit_input))
-                    vit_result.update({
-                        "loaded": True,
-                        "preprocessing": vit_prep,
-                    })
-                except Exception as vit_err:
-                    logger.warning(f"ViT inference failed for face ID {art.face_id}: {vit_err}")
-                    vit_result = {
-                        "label": "INCONCLUSIVE",
-                        "score": None,
-                        "reason": str(vit_err),
-                        "loaded": False,
-                    }
+            # ViT specialist: reuse precomputed whole-image output if uncropped
+            if self.active_engine == "v3" and self.vit_uncropped:
+                vit_result = vit_whole_image_result
             else:
-                vit_result = {
-                    "label": "INCONCLUSIVE",
-                    "score": None,
-                    "reason": "secondary_model_unavailable",
-                    "loaded": False,
-                }
+                if self.secondary_model is not None:
+                    try:
+                        vit_result = dict(self.secondary_model.predict(art.crop_pil))
+                        vit_result["loaded"] = True
+                        vit_result["preprocessing"] = "ViTImageProcessor on the same SCRFD face crop"
+                    except Exception as vit_err:
+                        logger.warning(f"ViT inference failed for face ID {art.face_id}: {vit_err}")
+                        vit_result = {"label": "INCONCLUSIVE", "score": None, "reason": str(vit_err), "loaded": False}
+                else:
+                    vit_result = {"label": "INCONCLUSIVE", "score": None, "reason": "secondary_model_unavailable", "loaded": False}
 
             fusion_result = fuse_model_predictions(
                 efficientnet_result, vit_result, uncertainty_threshold
@@ -1425,40 +1482,20 @@ class DeepFakeInferenceEngine:
             score = fusion_result["score"]
             reason = fusion_result["reason"]
 
-            # Community Forensics ViT (CVPR 2025)
-            community_vit_result: Optional[Dict[str, Any]] = None
-            comm_vit_input = (
-                pil_img
-                if (self.active_engine == "v3" and self.community_vit_uncropped)
-                else art.crop_pil
-            )
-            comm_vit_prep = (
-                "CLIP processor on full uncropped image (shortest-edge 440 + center-crop 384)"
-                if (self.active_engine == "v3" and self.community_vit_uncropped)
-                else "CLIP processor on SCRFD face crop (shortest-edge 440 + center-crop 384)"
-            )
-            if self.community_vit_model is not None:
-                try:
-                    community_vit_result = dict(self.community_vit_model.predict(comm_vit_input))
-                    community_vit_result.update({
-                        "loaded": True,
-                        "preprocessing": comm_vit_prep,
-                    })
-                except Exception as cv_err:
-                    logger.warning(f"Community ViT inference failed for face ID {art.face_id}: {cv_err}")
-                    community_vit_result = {
-                        "label": "INCONCLUSIVE",
-                        "score": None,
-                        "reason": str(cv_err),
-                        "loaded": False,
-                    }
+            # Community Forensics ViT: reuse precomputed whole-image output if uncropped
+            if self.active_engine == "v3" and self.community_vit_uncropped:
+                community_vit_result = community_vit_whole_image_result
             else:
-                community_vit_result = {
-                    "label": "INCONCLUSIVE",
-                    "score": None,
-                    "reason": "community_vit_unavailable",
-                    "loaded": False,
-                }
+                if self.community_vit_model is not None:
+                    try:
+                        community_vit_result = dict(self.community_vit_model.predict(art.crop_pil))
+                        community_vit_result["loaded"] = True
+                        community_vit_result["preprocessing"] = "CLIP processor on SCRFD face crop (shortest-edge 440 + center-crop 384)"
+                    except Exception as cv_err:
+                        logger.warning(f"Community ViT inference failed for face ID {art.face_id}: {cv_err}")
+                        community_vit_result = {"label": "INCONCLUSIVE", "score": None, "reason": str(cv_err), "loaded": False}
+                else:
+                    community_vit_result = {"label": "INCONCLUSIVE", "score": None, "reason": "community_vit_unavailable", "loaded": False}
 
             # SBI EfficientNet-B4 (CVPR 2022)
             sbi_result: Optional[Dict[str, Any]] = None
