@@ -1,5 +1,15 @@
 """Evaluate the production face pipeline on an external ``real/`` / ``fake/`` dataset.
 
+Evaluates the real production verdict (Verdict Engine v3), stores each model's
+scores in separate columns, and never labels the ensemble as EfficientNet.
+
+Reports:
+- Fake recall over ALL fake images (abstentions count as misses)
+- Abstention rate
+- False Positive Rate (FPR) on authentic images
+- Accuracy on conclusive results
+- Bootstrap 95% confidence intervals (1,000 resamples)
+
 Run: ``python -m src.evaluation.evaluate_external_dataset DATASET_DIR``
 """
 from __future__ import annotations
@@ -9,11 +19,18 @@ import csv
 import json
 from collections import defaultdict
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from src.image_detection.inference import DEFAULT_UNCERTAINTY_THRESHOLD, DeepFakeInferenceEngine
+import numpy as np
+
+from src.image_detection.inference import (
+    DEFAULT_UNCERTAINTY_THRESHOLD,
+    DeepFakeInferenceEngine,
+    ImageInferenceResult,
+)
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+SPECIALIST_KEYS = ["efficientnet", "vit", "community_vit", "sbi", "hybrid_srm"]
 
 
 def iter_dataset(dataset_dir: Path) -> Iterable[Dict[str, str]]:
@@ -28,92 +45,233 @@ def iter_dataset(dataset_dir: Path) -> Iterable[Dict[str, str]]:
             yield {"path": str(path), "actual_label": label, "category": category}
 
 
-def fuse(efficientnet: Dict[str, Any], vit: Dict[str, Any], threshold: float) -> Dict[str, Any]:
-    """Mirror the production policy: no score averaging; both votes must agree."""
-    e_score, v_score = efficientnet.get("score"), vit.get("score")
-    if e_score is None or v_score is None:
-        return {"label": "INCONCLUSIVE", "score": None, "reason": "model_unavailable_or_no_face"}
-    score = round(min(float(e_score), float(v_score)), 4)
-    if e_score < threshold or v_score < threshold:
-        return {"label": "INCONCLUSIVE", "score": score, "reason": "low_confidence"}
-    if efficientnet["label"] != vit["label"]:
-        return {"label": "INCONCLUSIVE", "score": score, "reason": "model_disagreement"}
-    return {"label": efficientnet["label"], "score": score, "reason": None}
+def bootstrap_ci(binary_array: List[int], n_bootstrap: int = 1000, ci: float = 0.95) -> Tuple[float, float]:
+    """Compute bootstrap percentile confidence interval for a proportion."""
+    if not binary_array:
+        return (0.0, 0.0)
+    rng = np.random.RandomState(42)
+    arr = np.array(binary_array, dtype=float)
+    n = len(arr)
+    boot_means = [rng.choice(arr, size=n, replace=True).mean() for _ in range(n_bootstrap)]
+    alpha = (1.0 - ci) / 2.0
+    lower = float(np.percentile(boot_means, 100 * alpha))
+    upper = float(np.percentile(boot_means, 100 * (1.0 - alpha)))
+    return (round(lower * 100, 2), round(upper * 100, 2))
 
 
-def metrics(records: List[Dict[str, Any]], prediction_key: str) -> Dict[str, Any]:
-    """Metrics use definitive predictions; coverage reports the excluded cases."""
-    definitive = [r for r in records if r[prediction_key] in {"REAL", "FAKE"}]
-    tp = sum(r["actual_label"] == "FAKE" and r[prediction_key] == "FAKE" for r in definitive)
-    tn = sum(r["actual_label"] == "REAL" and r[prediction_key] == "REAL" for r in definitive)
-    fp = sum(r["actual_label"] == "REAL" and r[prediction_key] == "FAKE" for r in definitive)
-    fn = sum(r["actual_label"] == "FAKE" and r[prediction_key] == "REAL" for r in definitive)
+def compute_production_metrics(records: List[Dict[str, Any]], prediction_key: str = "production_verdict") -> Dict[str, Any]:
+    """
+    Computes rigorous evaluation metrics:
+    - Fake recall over ALL fake images (abstentions count as misses)
+    - Abstention rate
+    - FPR on authentic images
+    - Accuracy on conclusive results
+    - Bootstrap 95% CIs
+    """
     total = len(records)
-    count = len(definitive)
+    fakes = [r for r in records if r["actual_label"] == "FAKE"]
+    reals = [r for r in records if r["actual_label"] == "REAL"]
+    inconclusive = [r for r in records if r[prediction_key] == "INCONCLUSIVE"]
+    conclusive = [r for r in records if r[prediction_key] in {"REAL", "FAKE"}]
+
+    n_fakes = len(fakes)
+    n_reals = len(reals)
+    n_inconclusive = len(inconclusive)
+    n_conclusive = len(conclusive)
+
+    # 1. Abstention rate
+    abstention_rate = round(100 * n_inconclusive / total, 2) if total else 0.0
+    abstention_binary = [1 if r[prediction_key] == "INCONCLUSIVE" else 0 for r in records]
+    abstention_ci = bootstrap_ci(abstention_binary)
+
+    # 2. Fake recall over ALL fake images (abstentions count as misses)
+    fake_hits = [1 if r[prediction_key] == "FAKE" else 0 for r in fakes]
+    tp = sum(fake_hits)
+    fake_recall = round(100 * tp / n_fakes, 2) if n_fakes else 0.0
+    fake_recall_ci = bootstrap_ci(fake_hits) if n_fakes else (0.0, 0.0)
+
+    # 3. FPR on authentic images
+    fp_hits = [1 if r[prediction_key] == "FAKE" else 0 for r in reals]
+    fp = sum(fp_hits)
+    fpr = round(100 * fp / n_reals, 2) if n_reals else 0.0
+    fpr_ci = bootstrap_ci(fp_hits) if n_reals else (0.0, 0.0)
+
+    # 4. Accuracy among conclusive results
+    conclusive_correct = [1 if r["actual_label"] == r[prediction_key] else 0 for r in conclusive]
+    conclusive_acc = round(100 * sum(conclusive_correct) / n_conclusive, 2) if n_conclusive else 0.0
+    conclusive_acc_ci = bootstrap_ci(conclusive_correct) if n_conclusive else (0.0, 0.0)
+
+    # 5. Authentic Accuracy (TNR over all reals)
+    tn = sum(1 for r in reals if r[prediction_key] == "REAL")
+    real_recall = round(100 * tn / n_reals, 2) if n_reals else 0.0
+
     return {
-        "total_images": total, "definitive_predictions": count,
-        "inconclusive_count": total - count,
-        "coverage_percent": round(100 * count / total, 2) if total else 0.0,
-        "accuracy_percent": round(100 * (tp + tn) / count, 2) if count else 0.0,
-        "precision_percent": round(100 * tp / (tp + fp), 2) if tp + fp else 0.0,
-        "recall_percent": round(100 * tp / (tp + fn), 2) if tp + fn else 0.0,
-        "f1_percent": round(200 * tp / (2 * tp + fp + fn), 2) if 2 * tp + fp + fn else 0.0,
-        "confusion_matrix": {"labels": ["REAL", "FAKE"], "matrix": [[tn, fp], [fn, tp]]},
+        "total_images": total,
+        "fakes_total": n_fakes,
+        "reals_total": n_reals,
+        "conclusive_count": n_conclusive,
+        "inconclusive_count": n_inconclusive,
+        "abstention_rate_percent": abstention_rate,
+        "abstention_ci_95": list(abstention_ci),
+        "fake_recall_all_fakes_percent": fake_recall,
+        "fake_recall_ci_95": list(fake_recall_ci),
+        "fpr_on_authentic_percent": fpr,
+        "fpr_ci_95": list(fpr_ci),
+        "conclusive_accuracy_percent": conclusive_acc,
+        "conclusive_accuracy_ci_95": list(conclusive_acc_ci),
+        "real_recall_percent": real_recall,
+        "confusion_matrix": {
+            "labels": ["REAL", "FAKE", "INCONCLUSIVE"],
+            "tp_fakes_detected": tp,
+            "fn_fakes_as_real": sum(1 for r in fakes if r[prediction_key] == "REAL"),
+            "fakes_abstentions": sum(1 for r in fakes if r[prediction_key] == "INCONCLUSIVE"),
+            "tn_reals_authenticated": tn,
+            "fp_reals_as_fake": fp,
+            "reals_abstentions": sum(1 for r in reals if r[prediction_key] == "INCONCLUSIVE"),
+        },
     }
 
 
 class ExternalDatasetEvaluator:
-    def __init__(self, engine=None, vit_detector=None, threshold: float = DEFAULT_UNCERTAINTY_THRESHOLD):
+    """Evaluates external datasets using the production engine API entry point."""
+
+    def __init__(
+        self,
+        engine: Optional[DeepFakeInferenceEngine] = None,
+        threshold: float = DEFAULT_UNCERTAINTY_THRESHOLD,
+    ):
         self.engine = engine or DeepFakeInferenceEngine(auto_load=True)
-        if vit_detector is None:
-            from src.image_detection.vit_detector import ViTDetector
-            vit_detector = ViTDetector(device=self.engine.device)
-        self.vit_detector = vit_detector
         self.threshold = threshold
 
     def evaluate_image(self, path: Path) -> Dict[str, Any]:
-        result = self.engine.predict_image(path, uncertainty_threshold=self.threshold, include_gradcam=False)
-        efficientnet = {"label": result.final_prediction.label, "score": result.final_prediction.score}
-        usable = [a for a in self.engine.crop_artifacts.values() if a.is_usable]
-        if not usable:
-            vit = {"label": "INCONCLUSIVE", "score": None}
-        else:
-            votes = [self.vit_detector.predict(artifact.crop_pil) for artifact in usable]
-            labels = {vote["label"] for vote in votes}
-            vit = {"label": votes[0]["label"] if len(labels) == 1 else "INCONCLUSIVE",
-                   "score": min(vote["score"] for vote in votes)}
-        final = fuse(efficientnet, vit, self.threshold)
-        return {"efficientnet": efficientnet, "vit": vit, "final": final}
+        """Calls the production predict_image entry point directly."""
+        result: ImageInferenceResult = self.engine.predict_image(
+            path,
+            uncertainty_threshold=self.threshold,
+            include_gradcam=False,
+        )
+        final = result.final_prediction
+
+        model_scores: Dict[str, Optional[float]] = {}
+        model_labels: Dict[str, str] = {}
+
+        avail = getattr(final, "available_scores", None) or {}
+        for m in SPECIALIST_KEYS:
+            model_scores[m] = avail.get(m)
+            sub_pred = getattr(final, m, None)
+            if sub_pred and isinstance(sub_pred, dict):
+                model_labels[m] = sub_pred.get("label", "UNAVAILABLE")
+            else:
+                model_labels[m] = "AVAILABLE" if m in avail else "UNAVAILABLE"
+
+        return {
+            "verdict": final.label,
+            "score": final.score,
+            "reason": final.reason,
+            "verdict_engine": getattr(result, "active_verdict_engine", "v3"),
+            "primary_trigger": getattr(final, "primary_trigger", None),
+            "triggering_models": getattr(final, "triggering_models", None) or [],
+            "scores": model_scores,
+            "labels": model_labels,
+        }
 
     def run(self, dataset_dir: Path, output_dir: Path) -> Dict[str, Any]:
         output_dir.mkdir(parents=True, exist_ok=True)
         records = []
+
         for item in iter_dataset(dataset_dir):
-            outcome = self.evaluate_image(Path(item["path"]))
-            records.append({**item,
-                "efficientnet_prediction": outcome["efficientnet"]["label"], "efficientnet_score": outcome["efficientnet"]["score"],
-                "vit_prediction": outcome["vit"]["label"], "vit_score": outcome["vit"]["score"],
-                "final_prediction": outcome["final"]["label"], "final_score": outcome["final"]["score"], "final_reason": outcome["final"]["reason"]})
+            eval_res = self.evaluate_image(Path(item["path"]))
+            scores = eval_res["scores"]
+            labels = eval_res["labels"]
+
+            record = {
+                "path": item["path"],
+                "actual_label": item["actual_label"],
+                "category": item["category"],
+                # Labeled as production_ensemble (never EfficientNet)
+                "production_verdict": eval_res["verdict"],
+                "production_score": eval_res["score"],
+                "production_reason": eval_res["reason"],
+                "primary_trigger": eval_res["primary_trigger"],
+                "triggering_models": ";".join(eval_res["triggering_models"]),
+                # Individual model scores stored in separate columns
+                "score_efficientnet": scores.get("efficientnet"),
+                "score_vit": scores.get("vit"),
+                "score_community_vit": scores.get("community_vit"),
+                "score_sbi": scores.get("sbi"),
+                "score_hybrid_srm": scores.get("hybrid_srm"),
+                "label_efficientnet": labels.get("efficientnet"),
+                "label_vit": labels.get("vit"),
+                "label_community_vit": labels.get("community_vit"),
+                "label_sbi": labels.get("sbi"),
+                "label_hybrid_srm": labels.get("hybrid_srm"),
+            }
+            records.append(record)
+
         fields = list(records[0]) if records else ["path", "actual_label", "category"]
-        with (output_dir / "predictions.csv").open("w", newline="", encoding="utf-8") as stream:
-            writer = csv.DictWriter(stream, fieldnames=fields); writer.writeheader(); writer.writerows(records)
+        csv_path = output_dir / "predictions.csv"
+        with csv_path.open("w", newline="", encoding="utf-8") as stream:
+            writer = csv.DictWriter(stream, fieldnames=fields)
+            writer.writeheader()
+            writer.writerows(records)
+
         grouped = defaultdict(list)
-        for record in records: grouped[record["category"]].append(record)
-        summary = {"dataset": str(dataset_dir), "threshold": self.threshold, "images": len(records),
-                   "overall": {"efficientnet": metrics(records, "efficientnet_prediction"), "vit": metrics(records, "vit_prediction"), "fusion": metrics(records, "final_prediction")},
-                   "by_fake_category": {name: {"efficientnet": metrics(rows, "efficientnet_prediction"), "vit": metrics(rows, "vit_prediction"), "fusion": metrics(rows, "final_prediction")} for name, rows in grouped.items() if name != "real"}}
+        for record in records:
+            grouped[record["category"]].append(record)
+
+        summary = {
+            "dataset": str(dataset_dir),
+            "threshold": self.threshold,
+            "images": len(records),
+            "overall": {
+                "production_ensemble": compute_production_metrics(records, "production_verdict"),
+            },
+            "by_fake_category": {
+                name: {
+                    "production_ensemble": compute_production_metrics(rows, "production_verdict"),
+                }
+                for name, rows in grouped.items()
+                if name != "real"
+            },
+        }
+
         (output_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
         self._write_markdown(summary, output_dir / "report.md")
         return summary
 
     @staticmethod
     def _write_markdown(summary: Dict[str, Any], path: Path) -> None:
-        lines = ["# External Dataset Evaluation", "", f"Images: {summary['images']}", "", "## Overall", "", "| Model | Accuracy | Precision | Recall | F1 | Coverage | Inconclusive |", "|---|---:|---:|---:|---:|---:|---:|"]
+        lines = [
+            "# External Dataset Evaluation (Production Ensemble v3)",
+            "",
+            f"Images: {summary['images']}",
+            "",
+            "## Overall Metrics",
+            "",
+            "| Evaluation Target | Fake Recall (All Fakes) | Abstention Rate | Authentic FPR | Conclusive Accuracy |",
+            "|---|---:|---:|---:|---:|",
+        ]
         for name, values in summary["overall"].items():
-            lines.append(f"| {name} | {values['accuracy_percent']:.2f}% | {values['precision_percent']:.2f}% | {values['recall_percent']:.2f}% | {values['f1_percent']:.2f}% | {values['coverage_percent']:.2f}% | {values['inconclusive_count']} |")
+            lines.append(
+                f"| **{name}** | {values['fake_recall_all_fakes_percent']:.2f}% (CI: {values['fake_recall_ci_95']}) "
+                f"| {values['abstention_rate_percent']:.2f}% (CI: {values['abstention_ci_95']}) "
+                f"| {values['fpr_on_authentic_percent']:.2f}% (CI: {values['fpr_ci_95']}) "
+                f"| {values['conclusive_accuracy_percent']:.2f}% (CI: {values['conclusive_accuracy_ci_95']}) |"
+            )
+
         for category, model_results in summary["by_fake_category"].items():
-            lines.extend(["", f"## Fake category: {category}", "", "| Model | Accuracy | F1 | Coverage | Inconclusive |", "|---|---:|---:|---:|---:|"])
-            for name, values in model_results.items(): lines.append(f"| {name} | {values['accuracy_percent']:.2f}% | {values['f1_percent']:.2f}% | {values['coverage_percent']:.2f}% | {values['inconclusive_count']} |")
+            lines.extend([
+                "",
+                f"### Fake Category: {category}",
+                "",
+                "| Evaluation Target | Fake Recall | Abstention Rate |",
+                "|---|---:|---:|",
+            ])
+            for name, values in model_results.items():
+                lines.append(
+                    f"| **{name}** | {values['fake_recall_all_fakes_percent']:.2f}% | {values['abstention_rate_percent']:.2f}% |"
+                )
+
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -128,3 +286,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
