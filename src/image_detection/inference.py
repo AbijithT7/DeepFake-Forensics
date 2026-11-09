@@ -23,6 +23,7 @@ import base64
 import io
 import json
 import logging
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -248,7 +249,16 @@ def evaluate_verdict_v3(
             unavailable_models.append(m)
             continue
 
-        available_scores[m] = round(prob_fake, 4)
+        if math.isnan(prob_fake) or math.isinf(prob_fake) or prob_fake < 0.0 or prob_fake > 1.0:
+            logger.warning(
+                "Model '%s' produced invalid score %s (reason: invalid_score); treating model as unavailable.",
+                m,
+                prob_fake,
+            )
+            unavailable_models.append(m)
+            continue
+
+        available_scores[m] = float(prob_fake)
 
     if len(available_scores) == 0:
         return {

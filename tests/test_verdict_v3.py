@@ -55,8 +55,8 @@ class TestVerdictEngineV3(unittest.TestCase):
             "label": "FAKE" if prob_fake >= 0.5 else "REAL",
             "score": prob_fake if prob_fake >= 0.5 else (1.0 - prob_fake),
             "probabilities": {
-                "REAL": round(1.0 - prob_fake, 4),
-                "FAKE": round(prob_fake, 4),
+                "REAL": 1.0 - prob_fake,
+                "FAKE": prob_fake,
             },
         }
 
@@ -308,6 +308,43 @@ class TestVerdictEngineV3(unittest.TestCase):
         self.assertIn("sbi_loaded", data)
         self.assertIn("hybrid_srm_loaded", data)
         self.assertIn("all_specialists_loaded", data)
+
+    def test_precision_sbi_strictly_below_threshold(self):
+        """SBI 0.99966 vs T=0.9997 must NOT trigger FAKE (full precision preserved)."""
+        models = {
+            "sbi": self._make_pred(0.99966),
+        }
+        res = evaluate_verdict_v3(models, self.default_thresholds, allow_real=False)
+        self.assertEqual(res["verdict"], "INCONCLUSIVE")
+        self.assertNotIn("sbi", res["triggering_models"])
+
+    def test_precision_score_exactly_equal_threshold(self):
+        """Score exactly equal to T -> FAKE (>=)."""
+        models = {
+            "sbi": self._make_pred(0.9997),
+        }
+        res = evaluate_verdict_v3(models, self.default_thresholds, allow_real=False)
+        self.assertEqual(res["verdict"], "FAKE")
+        self.assertIn("sbi", res["triggering_models"])
+
+    def test_invalid_scores_nan_inf_out_of_bounds_skipped(self):
+        """Treat NaN, inf, -0.1 and 1.2 as model unavailable (skipped)."""
+        import math
+        models = {
+            "efficientnet": self._make_pred(float("nan")),
+            "vit": self._make_pred(float("inf")),
+            "community_vit": self._make_pred(-0.1),
+            "sbi": self._make_pred(1.2),
+            "hybrid_srm": self._make_pred(0.95),  # only valid one
+        }
+        res = evaluate_verdict_v3(models, self.default_thresholds, allow_real=False)
+        self.assertIn("efficientnet", res["unavailable_models"])
+        self.assertIn("vit", res["unavailable_models"])
+        self.assertIn("community_vit", res["unavailable_models"])
+        self.assertIn("sbi", res["unavailable_models"])
+        self.assertIn("hybrid_srm", res["available_scores"])
+        self.assertEqual(res["verdict"], "FAKE")
+        self.assertEqual(res["primary_trigger"], "hybrid_srm")
 
 
 if __name__ == "__main__":
