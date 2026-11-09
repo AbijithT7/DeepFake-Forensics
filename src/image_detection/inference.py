@@ -25,6 +25,8 @@ import json
 import logging
 import math
 import os
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -728,8 +730,8 @@ class DeepFakeInferenceEngine:
         blur_threshold: float = DEFAULT_BLUR_THRESHOLD,
         context_margin: float = DEFAULT_CONTEXT_MARGIN,
         specialist_routing_map: Optional[Dict[str, List[str]]] = None,
-        shadow_mode: bool = True,
-        load_router: bool = True,
+        shadow_mode: Optional[bool] = None,
+        load_router: Optional[bool] = None,
         routing_policy: str = "safeguard",
         safeguard_confidence_threshold: float = DEFAULT_SAFEGUARD_CONFIDENCE_THRESHOLD,
         verdict_config_path: Optional[Union[str, Path]] = None,
@@ -744,8 +746,6 @@ class DeepFakeInferenceEngine:
             dict(specialist_routing_map) if specialist_routing_map is not None
             else dict(DEFAULT_SPECIALIST_ROUTING_MAP)
         )
-        self.shadow_mode = shadow_mode
-        self.load_router = load_router
         self.routing_policy = routing_policy
         self.safeguard_confidence_threshold = float(safeguard_confidence_threshold)
 
@@ -757,6 +757,22 @@ class DeepFakeInferenceEngine:
                 f"Unknown verdict engine '{configured_engine}'. Supported engine: 'v3' (legacy also available)."
             )
         self.active_engine = configured_engine
+
+        # Shadow mode configuration:
+        # Off by default. On only if explicitly specified, or enabled via environment variable
+        # (ENABLE_SHADOW_ROUTER=1 or SHADOW_MODE=1), or enabled in verdict_config.json.
+        env_shadow = os.environ.get("ENABLE_SHADOW_ROUTER", os.environ.get("SHADOW_MODE", "")).lower() in ("1", "true", "yes")
+        config_shadow = bool(self.verdict_config.get("enable_shadow_router", False) or self.verdict_config.get("shadow_mode", False))
+        if shadow_mode is None:
+            self.shadow_mode = env_shadow or config_shadow
+        else:
+            self.shadow_mode = bool(shadow_mode)
+
+        if load_router is None:
+            self.load_router = self.shadow_mode
+        else:
+            self.load_router = bool(load_router)
+        self._gradcam_lock = threading.Lock()
         self.allow_real = bool(self.verdict_config.get("allow_real", False))
         self.v3_thresholds = {k: float(v) for k, v in self.verdict_config.get("thresholds", {}).items()}
         self.preprocessing_config = self.verdict_config.get("preprocessing", {})
@@ -1023,7 +1039,7 @@ class DeepFakeInferenceEngine:
         image_input: Union[str, Path, bytes, io.BytesIO, Image.Image, np.ndarray],
         model_name: str = "efficientnet",
         uncertainty_threshold: float = DEFAULT_UNCERTAINTY_THRESHOLD,
-        include_gradcam: bool = True,
+        include_gradcam: bool = False,
     ) -> ImageInferenceResult:
         """
         Execute face-only deepfake detection on an image.
@@ -1033,6 +1049,7 @@ class DeepFakeInferenceEngine:
         - The full photograph is NEVER classified.
         - Low quality/truncated faces return INCONCLUSIVE with specific reasons.
         """
+        t0_total = time.perf_counter()
         if self.primary_model is None:
             raise RuntimeError("EfficientNet-B0 model is not loaded.")
 
@@ -1042,16 +1059,20 @@ class DeepFakeInferenceEngine:
             )
 
         # 1. Validate and decode image
+        t0_decode = time.perf_counter()
         cv_img, pil_img = self.validate_and_read_image(image_input)
+        t_decode = time.perf_counter() - t0_decode
 
-        # 1b. Shadow Mode: Route image typology via ImageTypeRouter
+        # 1b. Shadow Mode: Route image typology via ImageTypeRouter (if enabled)
+        t0_router = time.perf_counter()
         router_pred = None
-        if self.image_type_router is not None:
+        if self.shadow_mode and self.image_type_router is not None:
             try:
                 router_pred = self.image_type_router.route_image(pil_img)
             except Exception as r_err:
                 logger.warning(f"Router inference failed: {r_err}")
                 router_pred = None
+        t_router = time.perf_counter() - t0_router
 
         if router_pred is not None:
             predicted_image_type = router_pred.predicted_class
@@ -1183,7 +1204,7 @@ class DeepFakeInferenceEngine:
                     "combined_consensus": "inconclusive",
                 },
                 "verdicts_match": True,
-                "shadow_mode": True,
+                "shadow_mode": bool(self.shadow_mode),
             }
             if self.active_engine == "v3":
                 no_face_available = dict(whole_image_scores)
@@ -1301,20 +1322,37 @@ class DeepFakeInferenceEngine:
 
         # Batch usable face crops for EfficientNet-B0
         usable_arts = [a for a in face_artifacts if a.is_usable and a.crop_pil is not None]
-        usable_effnet_outputs: Dict[int, Tuple[torch.Tensor, torch.Tensor, Dict[str, float]]] = {}
+        usable_effnet_outputs: Dict[int, Tuple[Any, Any, Dict[str, float]]] = {}
         if usable_arts:
             effnet_tensors = [transform(a.crop_pil) for a in usable_arts]
-            effnet_batch = torch.stack(effnet_tensors).to(self.device)
-            self.last_received_tensor_shape = tuple(effnet_batch.shape)
-            with torch.no_grad():
-                batch_logits = self.primary_model(effnet_batch)
-                batch_probs = F.softmax(batch_logits, dim=1)
-            for b_idx, a in enumerate(usable_arts):
-                l_dict = {
-                    "FAKE": round(float(batch_logits[b_idx][0].item()), 4),
-                    "REAL": round(float(batch_logits[b_idx][1].item()), 4),
-                }
-                usable_effnet_outputs[a.face_id] = (batch_logits[b_idx], batch_probs[b_idx], l_dict)
+            if all(isinstance(t, torch.Tensor) for t in effnet_tensors):
+                effnet_batch = torch.stack(effnet_tensors).to(self.device)
+                self.last_received_tensor_shape = tuple(effnet_batch.shape)
+                with torch.no_grad():
+                    batch_logits = self.primary_model(effnet_batch)
+                    batch_probs = F.softmax(batch_logits, dim=1)
+                for b_idx, a in enumerate(usable_arts):
+                    l_dict = {
+                        "FAKE": round(float(batch_logits[b_idx][0].item()), 4),
+                        "REAL": round(float(batch_logits[b_idx][1].item()), 4),
+                    }
+                    usable_effnet_outputs[a.face_id] = (batch_logits[b_idx], batch_probs[b_idx], l_dict)
+            else:
+                for a in usable_arts:
+                    t = transform(a.crop_pil)
+                    if hasattr(t, "unsqueeze"):
+                        t = t.unsqueeze(0).to(self.device)
+                    with torch.no_grad():
+                        logits = self.primary_model(t)
+                        if isinstance(logits, torch.Tensor):
+                            probs = F.softmax(logits, dim=1)[0]
+                            l_dict = {
+                                "FAKE": round(float(logits[0][0].item()), 4),
+                                "REAL": round(float(logits[0][1].item()), 4),
+                            }
+                            usable_effnet_outputs[a.face_id] = (logits[0], probs, l_dict)
+                        else:
+                            usable_effnet_outputs[a.face_id] = (logits, logits, {"FAKE": 0.0, "REAL": 0.0})
 
         for art in face_artifacts:
             # Quality and visibility check
@@ -1349,7 +1387,7 @@ class DeepFakeInferenceEngine:
                         "combined_consensus": "inconclusive",
                     },
                     "verdicts_match": True,
-                    "shadow_mode": True,
+                    "shadow_mode": bool(self.shadow_mode),
                 }
                 if self.active_engine == "v3":
                     unusable_available = dict(whole_image_scores)
@@ -1609,7 +1647,7 @@ class DeepFakeInferenceEngine:
                     "combined_consensus": combined_result.get("consensus", "inconclusive"),
                 },
                 "verdicts_match": (shadow_combined_result.get("label") == label),
-                "shadow_mode": True,
+                "shadow_mode": bool(self.shadow_mode),
             }
 
             face_crop_b64 = pil_to_base64_data_url(art.crop_pil) if art.crop_pil else None
@@ -1618,17 +1656,19 @@ class DeepFakeInferenceEngine:
 
             if include_gradcam:
                 try:
+                    crop_tensor = transform(art.crop_pil).unsqueeze(0).to(self.device)
                     target_layer = self.primary_model.get_target_layer_for_gradcam()
-                    cam_engine = GradCAM(
-                        model=self.primary_model,
-                        target_layer=target_layer,
-                        device=self.device,
-                    )
-                    cam_res = cam_engine.generate(
-                        input_tensor=tensor,
-                        target_class="predicted",
-                        target_size=art.crop_pil.size,
-                    )
+                    with self._gradcam_lock:
+                        cam_engine = GradCAM(
+                            model=self.primary_model,
+                            target_layer=target_layer,
+                            device=self.device,
+                        )
+                        cam_res = cam_engine.generate(
+                            input_tensor=crop_tensor,
+                            target_class="predicted",
+                            target_size=art.crop_pil.size,
+                        )
                     vis = GradCAMVisualizer(default_colormap="turbo", default_alpha=0.5)
                     heatmap_rgb = vis.apply_colormap(cam_res.heatmap)
                     heatmap_pil = Image.fromarray(heatmap_rgb)
@@ -1680,6 +1720,15 @@ class DeepFakeInferenceEngine:
 
         all_inconclusive = all(p.label == "INCONCLUSIVE" for p in predictions)
         overall_status = "inconclusive" if all_inconclusive else "success"
+
+        t_total = time.perf_counter() - t0_total
+        logger.info(
+            "Inference completed in %.3fs (decode=%.3fs, router=%.3fs, faces=%d)",
+            t_total,
+            t_decode,
+            t_router,
+            len(face_artifacts),
+        )
 
         return ImageInferenceResult(
             status=overall_status,

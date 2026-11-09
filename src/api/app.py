@@ -289,8 +289,12 @@ async def predict_image_upload(
         description="Minimum confidence score to assign REAL or FAKE. Predictions below this threshold are labeled INCONCLUSIVE.",
     ),
     include_gradcam: bool = Query(
-        True,
+        False,
         description="Whether to generate and include Grad-CAM spatial attribution heatmaps and overlays.",
+    ),
+    explain: Optional[bool] = Query(
+        None,
+        description="Alias for include_gradcam (e.g. explain=true).",
     ),
     engine: DeepFakeInferenceEngine = Depends(get_engine),
 ):
@@ -341,11 +345,12 @@ async def predict_image_upload(
 
     # 4. Perform inference
     try:
+        should_gradcam = bool(explain) if explain is not None else bool(include_gradcam)
         result = engine.predict_image(
             image_input=image_bytes,
             model_name="efficientnet",
             uncertainty_threshold=uncertainty_threshold,
-            include_gradcam=include_gradcam,
+            include_gradcam=should_gradcam,
         )
     except InvalidImageError as err:
         raise HTTPException(
