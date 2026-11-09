@@ -33,7 +33,7 @@ import cv2
 import numpy as np
 import torch
 import torch.nn.functional as F
-from PIL import Image
+from PIL import Image, ImageOps
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_VERDICT_CONFIG_PATH = Path(__file__).resolve().parent / "verdict_config.json"
@@ -872,34 +872,37 @@ class DeepFakeInferenceEngine:
         self, image_input: Union[str, Path, bytes, io.BytesIO, Image.Image, np.ndarray]
     ) -> Tuple[np.ndarray, Image.Image]:
         """
-        Validate and decode the input image into both OpenCV BGR and PIL RGB representations.
+        Validate and decode the input image once with Pillow, apply exif_transpose,
+        and derive the OpenCV BGR representation from that same decoded image.
 
         Raises:
             InvalidImageError: If the input cannot be decoded or has invalid dimensions.
         """
         try:
+            pil_raw: Optional[Image.Image] = None
+
             if isinstance(image_input, (str, Path)):
                 img_path = Path(image_input)
                 if not img_path.is_file():
                     raise InvalidImageError(f"Image file does not exist: {img_path}")
                 if img_path.stat().st_size == 0:
                     raise InvalidImageError(f"Image file is empty (0 bytes): {img_path}")
-
-                cv_img = cv2.imread(str(img_path))
-                if cv_img is None:
-                    raise InvalidImageError(f"Failed to decode image from path: {img_path}")
-                with Image.open(img_path) as pil_raw:
-                    pil_img = pil_raw.convert("RGB")
+                try:
+                    with Image.open(img_path) as raw:
+                        raw.load()
+                        pil_raw = raw.copy()
+                except Exception as open_err:
+                    raise InvalidImageError(f"Could not open or decode image: {open_err}") from open_err
 
             elif isinstance(image_input, (bytes, bytearray)):
                 if len(image_input) == 0:
                     raise InvalidImageError("Uploaded image payload is empty (0 bytes)")
-                np_buf = np.frombuffer(image_input, dtype=np.uint8)
-                cv_img = cv2.imdecode(np_buf, cv2.IMREAD_COLOR)
-                if cv_img is None:
-                    raise InvalidImageError("Could not decode image from provided byte stream")
-                with Image.open(io.BytesIO(image_input)) as pil_raw:
-                    pil_img = pil_raw.convert("RGB")
+                try:
+                    with Image.open(io.BytesIO(image_input)) as raw:
+                        raw.load()
+                        pil_raw = raw.copy()
+                except Exception as open_err:
+                    raise InvalidImageError(f"Could not decode image from byte payload: {open_err}") from open_err
 
             elif isinstance(image_input, io.BytesIO):
                 image_input.seek(0)
@@ -907,24 +910,48 @@ class DeepFakeInferenceEngine:
                 return self.validate_and_read_image(bytes_data)
 
             elif isinstance(image_input, Image.Image):
-                pil_img = image_input.convert("RGB")
-                cv_img = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+                pil_raw = image_input.copy()
 
             elif isinstance(image_input, np.ndarray):
                 if image_input.size == 0:
                     raise InvalidImageError("Provided numpy image array is empty")
                 if len(image_input.shape) == 2:
-                    cv_img = cv2.cvtColor(image_input, cv2.COLOR_GRAY2BGR)
+                    pil_raw = Image.fromarray(image_input)
                 elif len(image_input.shape) == 3 and image_input.shape[2] == 3:
-                    cv_img = image_input.copy()
+                    # Assume BGR if coming as numpy array from OpenCV
+                    rgb_arr = cv2.cvtColor(image_input, cv2.COLOR_BGR2RGB)
+                    pil_raw = Image.fromarray(rgb_arr)
                 elif len(image_input.shape) == 3 and image_input.shape[2] == 4:
-                    cv_img = cv2.cvtColor(image_input, cv2.COLOR_BGRA2BGR)
+                    rgb_arr = cv2.cvtColor(image_input, cv2.COLOR_BGRA2RGB)
+                    pil_raw = Image.fromarray(rgb_arr)
                 else:
                     raise InvalidImageError(f"Unsupported image array shape: {image_input.shape}")
-                pil_img = Image.fromarray(cv2.cvtColor(cv_img, cv2.COLOR_BGR2RGB))
 
             else:
                 raise InvalidImageError(f"Unsupported image input type: {type(image_input).__name__}")
+
+            if pil_raw is None:
+                raise InvalidImageError("Failed to decode image into Pillow Image object.")
+
+            # Apply EXIF transpose to honor camera orientation tags consistently
+            try:
+                pil_transposed = ImageOps.exif_transpose(pil_raw)
+            except Exception:
+                pil_transposed = pil_raw
+
+            # If animated (e.g. GIF or animated WebP), inspect first frame
+            if getattr(pil_transposed, "is_animated", False):
+                try:
+                    pil_transposed.seek(0)
+                except Exception:
+                    pass
+
+            # Convert cleanly to RGB (handles CMYK, palette, 16-bit, RGBA, grayscale)
+            pil_img = pil_transposed.convert("RGB")
+
+            # Derive OpenCV array from the exact same decoded Pillow Image
+            rgb_array = np.array(pil_img, dtype=np.uint8)
+            cv_img = cv2.cvtColor(rgb_array, cv2.COLOR_RGB2BGR)
 
             # Dimensions validation
             h, w = cv_img.shape[:2]
