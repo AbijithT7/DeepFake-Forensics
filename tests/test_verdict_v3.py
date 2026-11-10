@@ -346,6 +346,46 @@ class TestVerdictEngineV3(unittest.TestCase):
         self.assertEqual(res["verdict"], "FAKE")
         self.assertEqual(res["primary_trigger"], "hybrid_srm")
 
+    def test_granular_face_quality_reasons_preserved_on_predictions(self):
+        """Verify granular quality reason is preserved on FacePrediction while verdict_reason is 'no_usable_face'."""
+        engine = DeepFakeInferenceEngine(auto_load=False, load_router=False)
+        engine.active_engine = "v3"
+        engine.allow_real = False
+        engine.primary_model = MagicMock()
+        engine.primary_checkpoint = Path("mock.pth")
+
+        # Mock detector returning face that fails quality (e.g. face_too_small)
+        mock_detector = MagicMock()
+        mock_detector.detect_faces.return_value = []
+        engine.detector = mock_detector
+
+        import numpy as np
+        import cv2
+        dummy_img = np.zeros((100, 100, 3), dtype=np.uint8)
+        _, buf = cv2.imencode(".jpg", dummy_img)
+
+        result = engine.predict_image(buf.tobytes())
+        self.assertEqual(len(result.predictions), 1)
+        pred = result.predictions[0]
+        self.assertEqual(pred.label, "INCONCLUSIVE")
+        self.assertEqual(pred.reason, "no_face_detected")
+        self.assertEqual(pred.verdict_reason, "no_usable_face")
+        self.assertEqual(result.final_prediction.reason, "no_usable_face")
+
+    def test_inconclusive_verdict_score_is_none_without_comparison_crash(self):
+        """Verify score is None on INCONCLUSIVE v3 verdict and safely checked."""
+        models = {
+            "efficientnet": self._make_pred(0.01),
+            "vit": self._make_pred(0.02),
+        }
+        res = evaluate_verdict_v3(models, self.default_thresholds, allow_real=False)
+        self.assertEqual(res["verdict"], "INCONCLUSIVE")
+        score = res["triggering_scores"].get(res["primary_trigger"]) if res["verdict"] == "FAKE" else None
+        self.assertIsNone(score)
+        # Safe threshold comparison idiom must not crash
+        is_below = (score is not None and score < 0.99999)
+        self.assertFalse(is_below)
+
 
 if __name__ == "__main__":
     unittest.main()

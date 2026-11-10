@@ -594,7 +594,7 @@ class ImageInferenceResult:
             first_pred = self.predictions[0]
             # Check reasons across predictions
             reasons = [p.reason for p in self.predictions if p.reason]
-            if any(r == "no_usable_face" for r in reasons) and all(r in ("no_usable_face", "no_face_detected") or "face" in str(r) for r in reasons):
+            if any(r in ("no_usable_face", "no_face_detected") or "face" in str(r) for r in reasons):
                 final_reason = "no_usable_face"
             elif any(r == "all_models_unavailable" for r in reasons):
                 final_reason = "all_models_unavailable"
@@ -1277,7 +1277,7 @@ class DeepFakeInferenceEngine:
                             box=None,
                             probabilities=None,
                             raw_logits=None,
-                            reason="no_usable_face",
+                            reason="no_face_detected",
                             face_crop_base64=None,
                             gradcam_heatmap_base64=None,
                             gradcam_overlay_base64=None,
@@ -1286,7 +1286,7 @@ class DeepFakeInferenceEngine:
                             community_vit=community_vit_whole_image_result,
                             sbi=None,
                             hybrid_srm=None,
-                            fusion={"label": "INCONCLUSIVE", "score": None, "reason": "no_usable_face"},
+                            fusion={"label": "INCONCLUSIVE", "score": None, "reason": "no_face_detected"},
                             combined_result=None,
                             shadow_routing=shadow_routing_data,
                             verdict_source="specialist_any_fake_v3",
@@ -1450,7 +1450,7 @@ class DeepFakeInferenceEngine:
                             box=list(art.box),
                             probabilities=None,
                             raw_logits=None,
-                            reason="no_usable_face",
+                            reason=art.quality_reason,
                             face_crop_base64=face_crop_b64,
                             gradcam_heatmap_base64=None,
                             gradcam_overlay_base64=None,
@@ -1459,7 +1459,7 @@ class DeepFakeInferenceEngine:
                             community_vit=community_vit_whole_image_result,
                             sbi=None,
                             hybrid_srm=None,
-                            fusion={"label": "INCONCLUSIVE", "score": None, "reason": "no_usable_face"},
+                            fusion={"label": "INCONCLUSIVE", "score": None, "reason": art.quality_reason},
                             combined_result=None,
                             shadow_routing=face_shadow_routing,
                             verdict_source="specialist_any_fake_v3",

@@ -171,14 +171,25 @@ class TestGradCAMModule(unittest.TestCase):
 
         # Test Real face
         res_real = pipeline.run_image(self.real_img_path, save_artifacts=False)
-        self.assertEqual(res_real.status, "success")
-        self.assertEqual(res_real.predictions[0].label, "REAL")
+        if pipeline.engine.active_engine == "v3" and not pipeline.engine.allow_real:
+            self.assertEqual(res_real.status, "inconclusive")
+            self.assertEqual(res_real.predictions[0].label, "INCONCLUSIVE")
+            self.assertEqual(res_real.predictions[0].efficientnet["label"], "REAL")
+        else:
+            self.assertEqual(res_real.status, "success")
+            self.assertEqual(res_real.predictions[0].label, "REAL")
 
         # Test Fake face
         res_fake = pipeline.run_image(self.fake_img_path, save_artifacts=False)
-        self.assertEqual(res_fake.status, "inconclusive")
-        self.assertEqual(res_fake.predictions[0].label, "INCONCLUSIVE")
-        self.assertEqual(res_fake.predictions[0].fusion["reason"], "model_disagreement")
+        if pipeline.engine.active_engine == "v3":
+            self.assertEqual(res_fake.status, "success")
+            self.assertEqual(res_fake.predictions[0].label, "FAKE")
+            self.assertEqual(res_fake.predictions[0].verdict_reason, "specialist_threshold_exceeded")
+            self.assertEqual(res_fake.predictions[0].fusion["reason"], "model_disagreement")
+        else:
+            self.assertEqual(res_fake.status, "inconclusive")
+            self.assertEqual(res_fake.predictions[0].label, "INCONCLUSIVE")
+            self.assertEqual(res_fake.predictions[0].fusion["reason"], "model_disagreement")
 
     def test_09_cli_execution(self):
         """Verify CLI executes cleanly via python -m src.explainability.pipeline."""

@@ -32,6 +32,9 @@ from src.api.app import app
 class TestBackendAPI(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        import os
+        cls._orig_shadow = os.environ.get("ENABLE_SHADOW_ROUTER")
+        os.environ["ENABLE_SHADOW_ROUTER"] = "1"
         cls.client_cm = TestClient(app)
         cls.client = cls.client_cm.__enter__()
 
@@ -42,7 +45,12 @@ class TestBackendAPI(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        import os
         cls.client_cm.__exit__(None, None, None)
+        if cls._orig_shadow is not None:
+            os.environ["ENABLE_SHADOW_ROUTER"] = cls._orig_shadow
+        else:
+            os.environ.pop("ENABLE_SHADOW_ROUTER", None)
 
     def test_01_health_endpoint(self):
         """Test GET /health returns operational status and model readiness."""
@@ -89,16 +97,23 @@ class TestBackendAPI(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         data = response.json()
-        self.assertEqual(data["status"], "success")
+        engine = app.state.engine
+        expected_status = "inconclusive" if (engine.active_engine == "v3" and not engine.allow_real) else "success"
+        self.assertEqual(data["status"], expected_status)
         self.assertGreaterEqual(data["faces_detected"], 1)
         self.assertEqual(data["model_name"], "EfficientNet-B0")
 
         pred = data["predictions"][0]
         self.assertEqual(pred["face_id"], 1)
-        self.assertEqual(pred["label"], "REAL")
+        if engine.active_engine == "v3" and not engine.allow_real:
+            self.assertEqual(pred["label"], "INCONCLUSIVE")
+            self.assertEqual(pred["verdict_reason"], "no_high_confidence_fake_signal")
+        else:
+            self.assertEqual(pred["label"], "REAL")
+            self.assertGreaterEqual(pred["score"], 0.60)
         self.assertEqual(pred["score_type"], "uncalibrated_model_score")
         self.assertGreaterEqual(pred["efficientnet"]["score"], 0.90)
-        self.assertGreaterEqual(pred["score"], 0.60)
+        self.assertEqual(pred["efficientnet"]["label"], "REAL")
         self.assertIsNotNone(pred["box"])
         self.assertIn("hybrid_srm", pred)
         self.assertEqual(pred["hybrid_srm"]["label"], "REAL")
@@ -114,10 +129,18 @@ class TestBackendAPI(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         data = response.json()
-        self.assertEqual(data["status"], "inconclusive")
+        engine = app.state.engine
+        if engine.active_engine == "v3":
+            self.assertEqual(data["status"], "success")
+        else:
+            self.assertEqual(data["status"], "inconclusive")
         self.assertGreaterEqual(data["faces_detected"], 1)
         pred = data["predictions"][0]
-        self.assertEqual(pred["label"], "INCONCLUSIVE")
+        if engine.active_engine == "v3":
+            self.assertEqual(pred["label"], "FAKE")
+            self.assertEqual(pred["verdict_reason"], "specialist_threshold_exceeded")
+        else:
+            self.assertEqual(pred["label"], "INCONCLUSIVE")
         self.assertEqual(pred["fusion"]["reason"], "model_disagreement")
         self.assertEqual(pred["score_type"], "uncalibrated_model_score")
         self.assertIn("hybrid_srm", pred)
@@ -200,9 +223,11 @@ class TestBackendAPI(unittest.TestCase):
         data = response.json()
         self.assertEqual(data["uncertainty_threshold"], 0.99999)
         pred = data["predictions"][0]
-        if pred["score"] < 0.99999:
+        if pred["score"] is not None and pred["score"] < 0.99999:
             self.assertEqual(pred["label"], "INCONCLUSIVE")
             self.assertEqual(pred["reason"], "low_confidence")
+        else:
+            self.assertEqual(pred["label"], "INCONCLUSIVE")
 
     def test_11_invalid_query_parameters(self):
         """Test invalid query parameters produce 422 Unprocessable Entity."""

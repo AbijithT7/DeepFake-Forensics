@@ -53,20 +53,28 @@ class TestInferenceEngine(unittest.TestCase):
         self.assertEqual(self.engine.device.type, expected_device_type)
 
     def test_02_valid_real_image(self):
-        """Verify inference on a valid real image produces REAL verdict."""
+        """Verify inference on a valid real image produces correct verdict."""
         self.assertTrue(self.real_image_path.is_file())
         result = self.engine.predict_image(self.real_image_path, model_name="efficientnet")
 
-        self.assertEqual(result.status, "success")
+        if self.engine.active_engine == "v3" and not self.engine.allow_real:
+            self.assertEqual(result.status, "inconclusive")
+        else:
+            self.assertEqual(result.status, "success")
         self.assertGreaterEqual(result.faces_detected, 1)
         self.assertEqual(result.model_name, "EfficientNet-B0")
 
         pred = result.predictions[0]
         self.assertEqual(pred.face_id, 1)
-        self.assertEqual(pred.label, "REAL")
+        if self.engine.active_engine == "v3" and not self.engine.allow_real:
+            self.assertEqual(pred.label, "INCONCLUSIVE")
+            self.assertEqual(pred.verdict_reason, "no_high_confidence_fake_signal")
+        else:
+            self.assertEqual(pred.label, "REAL")
+            self.assertGreaterEqual(pred.score, 0.60)
         self.assertEqual(pred.score_type, "uncalibrated_model_score")
         self.assertGreaterEqual(pred.efficientnet["score"], 0.90)
-        self.assertGreaterEqual(pred.score, 0.60)
+        self.assertEqual(pred.efficientnet["label"], "REAL")
         self.assertIsNotNone(pred.box)
         self.assertEqual(len(pred.box), 4)
         self.assertIn("REAL", pred.probabilities)
@@ -76,14 +84,21 @@ class TestInferenceEngine(unittest.TestCase):
         self.assertTrue(pred.hybrid_srm["loaded"])
 
     def test_03_valid_fake_image(self):
-        """Verify disagreement is reported instead of forcing a fake verdict."""
+        """Verify fake detection under v3 and disagreement preservation under legacy fusion."""
         self.assertTrue(self.fake_image_path.is_file())
         result = self.engine.predict_image(self.fake_image_path, model_name="efficientnet")
 
-        self.assertEqual(result.status, "inconclusive")
+        if self.engine.active_engine == "v3":
+            self.assertEqual(result.status, "success")
+        else:
+            self.assertEqual(result.status, "inconclusive")
         self.assertGreaterEqual(result.faces_detected, 1)
         pred = result.predictions[0]
-        self.assertEqual(pred.label, "INCONCLUSIVE")
+        if self.engine.active_engine == "v3":
+            self.assertEqual(pred.label, "FAKE")
+            self.assertEqual(pred.verdict_reason, "specialist_threshold_exceeded")
+        else:
+            self.assertEqual(pred.label, "INCONCLUSIVE")
         self.assertEqual(pred.fusion["reason"], "model_disagreement")
         self.assertEqual(pred.score_type, "uncalibrated_model_score")
         self.assertIsNotNone(pred.hybrid_srm)
@@ -149,9 +164,11 @@ class TestInferenceEngine(unittest.TestCase):
             uncertainty_threshold=0.99999,
         )
         pred = result.predictions[0]
-        if pred.score < 0.99999:
+        if pred.score is not None and pred.score < 0.99999:
             self.assertEqual(pred.label, "INCONCLUSIVE")
             self.assertEqual(pred.reason, "low_confidence")
+        else:
+            self.assertEqual(pred.label, "INCONCLUSIVE")
 
     def test_08_face_crop_tensor_shape_guarantee(self):
         """Verify EfficientNet receives ONLY the cropped 224x224 face tensor, never full scene."""

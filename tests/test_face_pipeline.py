@@ -111,12 +111,18 @@ class TestFaceOnlyPipeline(unittest.TestCase):
     def test_02_portrait_with_one_visible_face(self):
         """Case 2: Portrait with one visible face."""
         result = self.engine.predict_image(self.real_face_path)
-        self.assertEqual(result.status, "success")
+        expected_status = "inconclusive" if (self.engine.active_engine == "v3" and not self.engine.allow_real) else "success"
+        self.assertEqual(result.status, expected_status)
         self.assertEqual(result.faces_detected, 1)
 
         pred = result.predictions[0]
         self.assertEqual(pred.face_id, 1)
-        self.assertIn(pred.label, ("REAL", "FAKE"))
+        if self.engine.active_engine == "v3" and not self.engine.allow_real:
+            self.assertEqual(pred.label, "INCONCLUSIVE")
+            self.assertEqual(pred.efficientnet["label"], "REAL")
+            self.assertGreaterEqual(pred.efficientnet["score"], 0.90)
+        else:
+            self.assertIn(pred.label, ("REAL", "FAKE"))
         self.assertEqual(pred.score_type, "uncalibrated_model_score")
         self.assertEqual(self.engine.last_received_tensor_shape, (1, 3, 224, 224))
 
@@ -127,7 +133,8 @@ class TestFaceOnlyPipeline(unittest.TestCase):
     def test_03_image_with_multiple_faces(self):
         """Case 3: Image with multiple faces."""
         result = self.engine.predict_image(self.multiface_path)
-        self.assertEqual(result.status, "success")
+        expected_status = "inconclusive" if (self.engine.active_engine == "v3" and not self.engine.allow_real) else "success"
+        self.assertEqual(result.status, expected_status)
         self.assertEqual(result.faces_detected, 2)
         self.assertEqual(len(result.predictions), 2)
 
