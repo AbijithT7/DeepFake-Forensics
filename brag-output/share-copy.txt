@@ -1,0 +1,2 @@
+Introducing DeepTrace (DeepFake Forensics): multi-specialist deepfake detection with SCRFD face localization, five complementary detectors, and Grad-CAM visual evidence.
+Built with PyTorch, FastAPI, and React.

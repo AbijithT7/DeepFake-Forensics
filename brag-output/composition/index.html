@@ -1,0 +1,819 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <title>DeepTrace — DeepFake Forensics</title>
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js"></script>
+    <style>
+      @font-face {
+        font-family: 'Outfit';
+        src: url('assets/fonts/outfit-latin.woff2') format('woff2');
+        font-weight: 400 700;
+        font-style: normal;
+        font-display: swap;
+      }
+      @font-face {
+        font-family: 'Manrope';
+        src: url('assets/fonts/manrope-latin.woff2') format('woff2');
+        font-weight: 400 700;
+        font-style: normal;
+        font-display: swap;
+      }
+
+      :root {
+        --bg: #10120f;
+        --surface: #191c17;
+        --surface-raised: #22261e;
+        --ink: #f1f3ec;
+        --muted: #a9b09f;
+        --accent: #c3f550;
+        --accent-ink: #162007;
+        --border: #3f4637;
+        --danger: #ff8984;
+        --danger-bg: #351d1b;
+        --success: #bbdf88;
+        --display-font: 'Outfit', sans-serif;
+        --body-font: 'Manrope', sans-serif;
+      }
+
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        background: var(--bg);
+        color: var(--ink);
+        font-family: var(--body-font);
+      }
+
+      #root {
+        position: relative;
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        background: radial-gradient(circle at 70% 35%, rgba(195, 245, 80, 0.08) 0%, rgba(16, 18, 15, 0) 55%),
+                    var(--bg);
+      }
+
+      .scene {
+        position: absolute;
+        inset: 0;
+        width: 1920px;
+        height: 1080px;
+        opacity: 0;
+        pointer-events: none;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      /* Subtle grid texture */
+      .bg-grid {
+        position: absolute;
+        inset: 0;
+        background-image:
+          linear-gradient(to right, rgba(63, 70, 55, 0.16) 1px, transparent 1px),
+          linear-gradient(to bottom, rgba(63, 70, 55, 0.16) 1px, transparent 1px);
+        background-size: 80px 80px;
+        mask-image: radial-gradient(circle at center, black 30%, transparent 80%);
+        pointer-events: none;
+      }
+
+      .eyebrow {
+        font-family: var(--body-font);
+        font-size: 20px;
+        font-weight: 600;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: var(--accent);
+        margin-bottom: 18px;
+      }
+
+      .display-xl {
+        font-family: var(--display-font);
+        font-size: 108px;
+        font-weight: 600;
+        line-height: 1.03;
+        letter-spacing: -0.035em;
+        color: var(--ink);
+      }
+
+      .display-lg {
+        font-family: var(--display-font);
+        font-size: 76px;
+        font-weight: 500;
+        line-height: 1.08;
+        letter-spacing: -0.03em;
+        color: var(--ink);
+      }
+
+      .lead {
+        font-size: 30px;
+        line-height: 1.45;
+        color: var(--muted);
+        max-width: 720px;
+      }
+
+      /* Scene 1: Intro */
+      #scene-1 {
+        padding: 0 140px;
+        justify-content: space-between;
+      }
+      .s1-copy {
+        width: 860px;
+        z-index: 2;
+      }
+      .s1-brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 14px;
+        padding: 10px 20px;
+        border: 1px solid var(--border);
+        background: rgba(25, 28, 23, 0.85);
+        border-radius: 999px;
+        margin-bottom: 32px;
+      }
+      .s1-dot {
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        background: var(--accent);
+      }
+      .s1-brand span {
+        font-family: var(--display-font);
+        font-size: 22px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+        color: var(--ink);
+      }
+      .s1-art {
+        position: relative;
+        width: 680px;
+        height: 780px;
+        border-radius: 12px;
+        overflow: hidden;
+        border: 1px solid var(--border);
+        background: var(--surface);
+      }
+      .s1-art img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        filter: contrast(1.06);
+      }
+      .reticle {
+        position: absolute;
+        top: 140px;
+        left: 165px;
+        width: 350px;
+        height: 380px;
+        border: 2px solid rgba(195, 245, 80, 0.85);
+        border-radius: 6px;
+        box-shadow: 0 0 40px rgba(195, 245, 80, 0.18);
+      }
+      .scan-line {
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: 0;
+        height: 3px;
+        background: var(--accent);
+        box-shadow: 0 0 18px var(--accent);
+      }
+
+      /* Scene 2: The Problem */
+      #scene-2 {
+        flex-direction: column;
+        padding: 0 140px;
+        text-align: center;
+      }
+      .s2-cards {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 28px;
+        width: 1640px;
+        margin-top: 64px;
+      }
+      .problem-card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 40px 32px;
+        text-align: left;
+      }
+      .problem-tag {
+        font-size: 16px;
+        font-weight: 700;
+        letter-spacing: 0.12em;
+        color: var(--accent);
+        margin-bottom: 16px;
+      }
+      .problem-card h3 {
+        font-family: var(--display-font);
+        font-size: 34px;
+        font-weight: 500;
+        color: var(--ink);
+        margin-bottom: 12px;
+      }
+      .problem-card p {
+        font-size: 20px;
+        line-height: 1.5;
+        color: var(--muted);
+      }
+
+      /* Scene 3: The Product UI */
+      #scene-3 {
+        padding: 60px 100px;
+      }
+      .app-window {
+        width: 1680px;
+        height: 920px;
+        background: var(--bg);
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        overflow: hidden;
+        box-shadow: 0 40px 120px rgba(0, 0, 0, 0.65);
+        display: flex;
+        flex-direction: column;
+      }
+      .app-topbar {
+        height: 68px;
+        padding: 0 36px;
+        border-bottom: 1px solid var(--border);
+        background: var(--surface);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .app-logo {
+        font-family: var(--display-font);
+        font-size: 24px;
+        font-weight: 600;
+        color: var(--ink);
+      }
+      .app-nav {
+        display: flex;
+        gap: 32px;
+        font-size: 18px;
+        color: var(--muted);
+      }
+      .app-nav span.active {
+        color: var(--accent);
+        font-weight: 600;
+      }
+      .app-body {
+        flex: 1;
+        padding: 56px 72px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+      }
+      .app-hero-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 60px;
+      }
+      .app-hero-text h2 {
+        font-family: var(--display-font);
+        font-size: 68px;
+        line-height: 1.08;
+        letter-spacing: -0.03em;
+        margin-bottom: 20px;
+      }
+      .app-hero-text p {
+        font-size: 24px;
+        color: var(--muted);
+        max-width: 660px;
+        margin-bottom: 32px;
+      }
+      .btn-primary {
+        display: inline-flex;
+        align-items: center;
+        gap: 12px;
+        background: var(--accent);
+        color: var(--accent-ink);
+        font-size: 20px;
+        font-weight: 700;
+        padding: 16px 32px;
+        border-radius: 6px;
+      }
+      .sample-box {
+        width: 440px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 20px;
+      }
+      .sample-box img {
+        width: 100%;
+        height: 360px;
+        object-fit: cover;
+        border-radius: 8px;
+      }
+      .sample-meta {
+        margin-top: 14px;
+        display: flex;
+        justify-content: space-between;
+        font-size: 17px;
+        color: var(--muted);
+      }
+      .cap-strip {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 24px;
+        padding-top: 32px;
+        border-top: 1px solid var(--border);
+      }
+      .cap-item strong {
+        display: block;
+        font-family: var(--display-font);
+        font-size: 22px;
+        color: var(--ink);
+        margin-bottom: 4px;
+      }
+      .cap-item span {
+        font-size: 17px;
+        color: var(--muted);
+      }
+
+      /* Scene 4: Feature Showcase (Results + Grad-CAM) */
+      #scene-4 {
+        padding: 60px 100px;
+      }
+      .s4-layout {
+        width: 1680px;
+        display: flex;
+        flex-direction: column;
+        gap: 36px;
+      }
+      .verdict-card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 36px 44px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .verdict-left {
+        display: flex;
+        align-items: center;
+        gap: 32px;
+      }
+      .verdict-thumb {
+        width: 120px;
+        height: 120px;
+        border-radius: 8px;
+        object-fit: cover;
+        border: 1px solid var(--border);
+      }
+      .verdict-badge {
+        display: inline-block;
+        padding: 8px 22px;
+        border-radius: 6px;
+        background: var(--danger-bg);
+        color: var(--danger);
+        font-family: var(--display-font);
+        font-size: 32px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        margin-bottom: 10px;
+      }
+      .verdict-metrics {
+        display: flex;
+        gap: 56px;
+      }
+      .metric-box span {
+        display: block;
+        font-size: 17px;
+        color: var(--muted);
+        margin-bottom: 4px;
+      }
+      .metric-box strong {
+        font-family: var(--display-font);
+        font-size: 40px;
+        color: var(--ink);
+      }
+      .gradcam-grid {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 28px;
+      }
+      .gradcam-card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 20px;
+      }
+      .gradcam-card img {
+        width: 100%;
+        height: 410px;
+        object-fit: cover;
+        border-radius: 8px;
+      }
+      .gradcam-card figcaption {
+        margin-top: 16px;
+        font-family: var(--display-font);
+        font-size: 24px;
+        font-weight: 500;
+        color: var(--ink);
+      }
+
+      /* Scene 5: Technical Overview */
+      #scene-5 {
+        flex-direction: column;
+        padding: 0 120px;
+      }
+      .arch-flow {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        width: 1680px;
+        margin-top: 64px;
+        gap: 24px;
+      }
+      .arch-node {
+        flex: 1;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 36px 28px;
+        min-height: 310px;
+      }
+      .arch-node.highlight {
+        border-color: var(--accent);
+        background: var(--surface-raised);
+      }
+      .arch-step {
+        font-size: 15px;
+        font-weight: 700;
+        letter-spacing: 0.12em;
+        color: var(--accent);
+        margin-bottom: 14px;
+      }
+      .arch-node h3 {
+        font-family: var(--display-font);
+        font-size: 30px;
+        margin-bottom: 14px;
+        color: var(--ink);
+      }
+      .arch-node ul {
+        list-style: none;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        font-size: 19px;
+        color: var(--muted);
+      }
+      .arch-arrow {
+        font-size: 36px;
+        color: var(--accent);
+        font-weight: 700;
+      }
+
+      /* Scene 6: Final Reveal */
+      #scene-6 {
+        flex-direction: column;
+        text-align: center;
+        padding: 0 160px;
+      }
+      .s6-badge {
+        padding: 10px 24px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--accent);
+        font-size: 18px;
+        font-weight: 600;
+        letter-spacing: 0.1em;
+        text-transform: uppercase;
+        margin-bottom: 28px;
+      }
+      .s6-sub {
+        margin-top: 28px;
+        font-size: 34px;
+        color: var(--muted);
+        max-width: 960px;
+        line-height: 1.45;
+      }
+    </style>
+  </head>
+  <body>
+    <div
+      id="root"
+      data-composition-id="main"
+      data-start="0"
+      data-duration="50"
+      data-width="1920"
+      data-height="1080"
+    >
+      <div class="bg-grid"></div>
+
+      <!-- Background Music -->
+      <audio
+        id="bgm"
+        data-start="0"
+        data-duration="50"
+        data-track-index="0"
+        data-volume="0.35"
+        data-fade-in="0.8"
+        data-fade-out="2.5"
+        src="assets/music/happy-beats-business-moves-vol-10-by-ende-dot-app.mp3"
+      ></audio>
+
+      <!-- Scene 1: Introduction (0s - 7s) -->
+      <section id="scene-1" class="scene">
+        <div class="s1-copy">
+          <div class="s1-brand">
+            <div class="s1-dot"></div>
+            <span>DeepTrace · DeepFake Forensics</span>
+          </div>
+          <h1 class="display-xl" id="s1-title">Look beyond<br />the surface.</h1>
+          <p class="lead" id="s1-lead" style="margin-top: 28px;">
+            Deepfake forensics, made clear. Examine a face, explore the evidence, and see what the pixels reveal.
+          </p>
+        </div>
+        <div class="s1-art" id="s1-art">
+          <img src="assets/images/sculpture.webp" alt="Classical marble sculpture" />
+          <div class="reticle" id="s1-reticle">
+            <div class="scan-line" id="s1-scan"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Scene 2: The Problem (7s - 14s) -->
+      <section id="scene-2" class="scene">
+        <div class="eyebrow">The Challenge</div>
+        <h2 class="display-lg">Synthetic media isn’t one problem.</h2>
+        <p class="lead" style="margin-top: 20px;">
+          Generalist detectors suffer from cross-manipulation blind spots across modern generation paradigms.
+        </p>
+        <div class="s2-cards">
+          <div class="problem-card">
+            <div class="problem-tag">01 · GAN</div>
+            <h3>StyleGAN</h3>
+            <p>High-frequency synthesis artifacts and spectral fingerprints.</p>
+          </div>
+          <div class="problem-card">
+            <div class="problem-tag">02 · GENERATIVE</div>
+            <h3>Diffusion</h3>
+            <p>Full-frame latent synthesis from Stable Diffusion &amp; Midjourney.</p>
+          </div>
+          <div class="problem-card">
+            <div class="problem-tag">03 · BLENDING</div>
+            <h3>Face Swap</h3>
+            <p>Boundary discrepancies and facial edge blending anomalies.</p>
+          </div>
+          <div class="problem-card">
+            <div class="problem-tag">04 · LOCAL EDIT</div>
+            <h3>Inpainting</h3>
+            <p>Localized generative edits that evade tight facial crops.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Scene 3: The Product UI (14s - 23s) -->
+      <section id="scene-3" class="scene">
+        <div class="app-window" id="s3-window">
+          <div class="app-topbar">
+            <div class="app-logo">DeepTrace</div>
+            <div class="app-nav">
+              <span class="active">Overview</span>
+              <span>Analyze</span>
+              <span>History</span>
+              <span>About</span>
+            </div>
+          </div>
+          <div class="app-body">
+            <div class="app-hero-row">
+              <div class="app-hero-text">
+                <div class="eyebrow">Interactive Forensic Workspace</div>
+                <h2>Take a closer look.</h2>
+                <p>
+                  Upload any photograph or test a labeled sample portrait. SCRFD locates faces while five specialist detectors evaluate the evidence.
+                </p>
+                <div class="btn-primary">Analyze an image →</div>
+              </div>
+              <div class="sample-box">
+                <img src="assets/images/fake-sample.jpg" alt="Manipulated sample portrait" />
+                <div class="sample-meta">
+                  <strong>Manipulated portrait</strong>
+                  <span>SCRFD + 5 Specialists</span>
+                </div>
+              </div>
+            </div>
+            <div class="cap-strip">
+              <div class="cap-item">
+                <strong>Face-first analysis</strong>
+                <span>SCRFD 500M localization</span>
+              </div>
+              <div class="cap-item">
+                <strong>Five perspectives</strong>
+                <span>Specialist detectors</span>
+              </div>
+              <div class="cap-item">
+                <strong>Visible evidence</strong>
+                <span>Grad-CAM attribution</span>
+              </div>
+              <div class="cap-item">
+                <strong>The complete picture</strong>
+                <span>Downloadable PDF reports</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Scene 4: Feature Showcase (23s - 34s) -->
+      <section id="scene-4" class="scene">
+        <div class="s4-layout">
+          <div class="verdict-card" id="s4-verdict">
+            <div class="verdict-left">
+              <img class="verdict-thumb" src="assets/images/example-face.jpg" alt="Analyzed face" />
+              <div>
+                <div class="verdict-badge">FAKE</div>
+                <h2 style="font-family: var(--display-font); font-size: 36px; color: var(--ink);">
+                  The results are in.
+                </h2>
+                <p style="font-size: 20px; color: var(--muted);">
+                  Evidence of generation or manipulation detected across specialist models.
+                </p>
+              </div>
+            </div>
+            <div class="verdict-metrics">
+              <div class="metric-box">
+                <span>Model score</span>
+                <strong>96.4%</strong>
+              </div>
+              <div class="metric-box">
+                <span>Faces detected</span>
+                <strong>1</strong>
+              </div>
+              <div class="metric-box">
+                <span>Analysis time</span>
+                <strong>0.84 s</strong>
+              </div>
+            </div>
+          </div>
+
+          <div class="gradcam-grid">
+            <figure class="gradcam-card">
+              <img src="assets/images/example-face.jpg" alt="Face crop" />
+              <figcaption>1. SCRFD Face Crop</figcaption>
+            </figure>
+            <figure class="gradcam-card">
+              <img src="assets/images/example-attention.jpg" alt="Grad-CAM attention map" />
+              <figcaption>2. Grad-CAM Attention Map</figcaption>
+            </figure>
+            <figure class="gradcam-card">
+              <img src="assets/images/example-overlay.jpg" alt="Combined evidence overlay" />
+              <figcaption>3. Combined Visual Evidence</figcaption>
+            </figure>
+          </div>
+        </div>
+      </section>
+
+      <!-- Scene 5: Technical Overview (34s - 43s) -->
+      <section id="scene-5" class="scene">
+        <div class="eyebrow">Architecture &amp; Stack</div>
+        <h2 class="display-lg">Modular multi-specialist forensics.</h2>
+        <div class="arch-flow">
+          <div class="arch-node">
+            <div class="arch-step">01 · LOCALIZATION</div>
+            <h3>SCRFD 500M</h3>
+            <ul>
+              <li>ONNX Runtime face detection</li>
+              <li>Quality &amp; blur validation</li>
+              <li>15% margin face crops</li>
+            </ul>
+          </div>
+          <div class="arch-arrow">→</div>
+          <div class="arch-node highlight">
+            <div class="arch-step">02 · 5 SPECIALISTS</div>
+            <h3>Ensemble</h3>
+            <ul>
+              <li>EfficientNet-B0 (Grad-CAM)</li>
+              <li>Original ViT &amp; Community ViT</li>
+              <li>SBI EfficientNet-B4</li>
+              <li>Hybrid SRM (Noise Residuals)</li>
+            </ul>
+          </div>
+          <div class="arch-arrow">→</div>
+          <div class="arch-node">
+            <div class="arch-step">03 · ROUTING</div>
+            <h3>DINOv2 Router</h3>
+            <ul>
+              <li>768-d CLS typology</li>
+              <li>Safeguard gating (τ = 0.85)</li>
+              <li>REAL / FAKE / INCONCLUSIVE</li>
+            </ul>
+          </div>
+          <div class="arch-arrow">→</div>
+          <div class="arch-node">
+            <div class="arch-step">04 · PLATFORM</div>
+            <h3>Full-Stack</h3>
+            <ul>
+              <li>FastAPI + PyTorch 2.0+</li>
+              <li>React + Vite + Tailwind</li>
+              <li>Client-side PDF reports</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- Scene 6: Final Reveal (43s - 50s) -->
+      <section id="scene-6" class="scene">
+        <div class="s6-badge">DeepTrace · DeepFake Forensics</div>
+        <h2 class="display-xl">Look beyond the surface.</h2>
+        <p class="s6-sub">
+          Examine a face. Explore the evidence. See what the pixels reveal.
+        </p>
+      </section>
+    </div>
+
+    <script>
+      const tl = gsap.timeline({ paused: true });
+
+      // Scene 1: 0s - 7s
+      tl.set('#scene-1', { opacity: 1 }, 0)
+        .from('#s1-art', { opacity: 0, scale: 0.94, duration: 1.0, ease: 'power3.out' }, 0.2)
+        .from('.s1-brand', { opacity: 0, y: 20, duration: 0.7, ease: 'power3.out' }, 0.3)
+        .from('#s1-title', { opacity: 0, y: 30, duration: 0.9, ease: 'power3.out' }, 0.5)
+        .from('#s1-lead', { opacity: 0, y: 20, duration: 0.8, ease: 'power3.out' }, 0.9)
+        .from('#s1-reticle', { opacity: 0, scale: 1.15, duration: 0.8, ease: 'power2.out' }, 1.2)
+        .to('#s1-scan', { y: 375, duration: 2.4, ease: 'sine.inOut', repeat: 1, yoyo: true }, 1.6)
+        .to('#scene-1', { opacity: 0, duration: 0.6, ease: 'power2.inOut' }, 6.4);
+
+      // Scene 2: 7s - 14s
+      tl.to('#scene-2', { opacity: 1, duration: 0.6, ease: 'power2.out' }, 6.8)
+        .from('#scene-2 .eyebrow, #scene-2 h2, #scene-2 .lead', {
+          opacity: 0,
+          y: 24,
+          stagger: 0.15,
+          duration: 0.7,
+          ease: 'power3.out'
+        }, 7.1)
+        .from('.problem-card', {
+          opacity: 0,
+          y: 36,
+          stagger: 0.18,
+          duration: 0.65,
+          ease: 'power3.out'
+        }, 7.9)
+        .to('#scene-2', { opacity: 0, duration: 0.6, ease: 'power2.inOut' }, 13.4);
+
+      // Scene 3: 14s - 23s
+      tl.to('#scene-3', { opacity: 1, duration: 0.6, ease: 'power2.out' }, 13.8)
+        .from('#s3-window', { opacity: 0, scale: 0.95, y: 30, duration: 1.0, ease: 'power3.out' }, 14.0)
+        .to('#s3-window', { scale: 1.03, duration: 6.5, ease: 'sine.inOut' }, 15.2)
+        .from('.cap-item', { opacity: 0, y: 18, stagger: 0.14, duration: 0.5, ease: 'power2.out' }, 15.5)
+        .to('#scene-3', { opacity: 0, duration: 0.6, ease: 'power2.inOut' }, 22.4);
+
+      // Scene 4: 23s - 34s
+      tl.to('#scene-4', { opacity: 1, duration: 0.6, ease: 'power2.out' }, 22.8)
+        .from('#s4-verdict', { opacity: 0, y: 28, duration: 0.7, ease: 'power3.out' }, 23.2)
+        .from('.gradcam-card', {
+          opacity: 0,
+          y: 32,
+          stagger: 0.35,
+          duration: 0.7,
+          ease: 'power3.out'
+        }, 24.4)
+        .to('#scene-4', { opacity: 0, duration: 0.6, ease: 'power2.inOut' }, 33.4);
+
+      // Scene 5: 34s - 43s
+      tl.to('#scene-5', { opacity: 1, duration: 0.6, ease: 'power2.out' }, 33.8)
+        .from('#scene-5 .eyebrow, #scene-5 h2', { opacity: 0, y: 24, stagger: 0.15, duration: 0.7, ease: 'power3.out' }, 34.1)
+        .from('.arch-node, .arch-arrow', {
+          opacity: 0,
+          y: 28,
+          stagger: 0.18,
+          duration: 0.6,
+          ease: 'power3.out'
+        }, 35.0)
+        .to('#scene-5', { opacity: 0, duration: 0.6, ease: 'power2.inOut' }, 42.4);
+
+      // Scene 6: 43s - 50s
+      tl.to('#scene-6', { opacity: 1, duration: 0.7, ease: 'power2.out' }, 42.8)
+        .from('#scene-6 .s6-badge, #scene-6 h2, #scene-6 .s6-sub', {
+          opacity: 0,
+          y: 28,
+          stagger: 0.22,
+          duration: 0.85,
+          ease: 'power3.out'
+        }, 43.3);
+
+      window.__timelines = window.__timelines || {};
+      window.__timelines['main'] = tl;
+      tl.seek(0);
+    </script>
+  </body>
+</html>

@@ -1,0 +1,691 @@
+{
+  "dataset": "C:\\Users\\abijith\\Desktop\\PROJECTS\\DeepFake-Forensics\\datasets\\image_classifier\\test.csv",
+  "threshold": 0.6,
+  "images": 875,
+  "overall": {
+    "production_ensemble": {
+      "total_images": 875,
+      "strict_accuracy_percent": 57.14,
+      "fakes_total": 365,
+      "reals_total": 510,
+      "conclusive_count": 530,
+      "inconclusive_count": 103,
+      "no_face_count": 242,
+      "abstention_rate_percent": 39.43,
+      "abstention_ci_95": [
+        36.11,
+        42.74
+      ],
+      "fake_recall_all_fakes_percent": 52.05,
+      "fake_recall_ci_95": [
+        47.12,
+        56.99
+      ],
+      "fpr_on_authentic_percent": 5.1,
+      "fpr_ci_95": [
+        3.14,
+        6.86
+      ],
+      "conclusive_accuracy_percent": 94.34,
+      "conclusive_accuracy_ci_95": [
+        92.45,
+        96.23
+      ],
+      "real_recall_percent": 60.78,
+      "confusion_matrix": {
+        "labels": [
+          "REAL",
+          "FAKE",
+          "INCONCLUSIVE",
+          "NO_FACE"
+        ],
+        "tp_fakes_detected": 190,
+        "fn_fakes_as_real": 4,
+        "fakes_abstentions": 171,
+        "tn_reals_authenticated": 310,
+        "fp_reals_as_fake": 26,
+        "reals_abstentions": 174
+      }
+    }
+  },
+  "by_fake_category": {
+    "gen_7": {
+      "production_ensemble": {
+        "total_images": 20,
+        "strict_accuracy_percent": 10.0,
+        "fakes_total": 20,
+        "reals_total": 0,
+        "conclusive_count": 2,
+        "inconclusive_count": 0,
+        "no_face_count": 18,
+        "abstention_rate_percent": 90.0,
+        "abstention_ci_95": [
+          75.0,
+          100.0
+        ],
+        "fake_recall_all_fakes_percent": 10.0,
+        "fake_recall_ci_95": [
+          0.0,
+          25.0
+        ],
+        "fpr_on_authentic_percent": 0.0,
+        "fpr_ci_95": [
+          0.0,
+          0.0
+        ],
+        "conclusive_accuracy_percent": 100.0,
+        "conclusive_accuracy_ci_95": [
+          100.0,
+          100.0
+        ],
+        "real_recall_percent": 0.0,
+        "confusion_matrix": {
+          "labels": [
+            "REAL",
+            "FAKE",
+            "INCONCLUSIVE",
+            "NO_FACE"
+          ],
+          "tp_fakes_detected": 2,
+          "fn_fakes_as_real": 0,
+          "fakes_abstentions": 18,
+          "tn_reals_authenticated": 0,
+          "fp_reals_as_fake": 0,
+          "reals_abstentions": 0
+        }
+      }
+    },
+    "gen_8": {
+      "production_ensemble": {
+        "total_images": 20,
+        "strict_accuracy_percent": 5.0,
+        "fakes_total": 20,
+        "reals_total": 0,
+        "conclusive_count": 1,
+        "inconclusive_count": 0,
+        "no_face_count": 19,
+        "abstention_rate_percent": 95.0,
+        "abstention_ci_95": [
+          85.0,
+          100.0
+        ],
+        "fake_recall_all_fakes_percent": 5.0,
+        "fake_recall_ci_95": [
+          0.0,
+          15.0
+        ],
+        "fpr_on_authentic_percent": 0.0,
+        "fpr_ci_95": [
+          0.0,
+          0.0
+        ],
+        "conclusive_accuracy_percent": 100.0,
+        "conclusive_accuracy_ci_95": [
+          100.0,
+          100.0
+        ],
+        "real_recall_percent": 0.0,
+        "confusion_matrix": {
+          "labels": [
+            "REAL",
+            "FAKE",
+            "INCONCLUSIVE",
+            "NO_FACE"
+          ],
+          "tp_fakes_detected": 1,
+          "fn_fakes_as_real": 0,
+          "fakes_abstentions": 19,
+          "tn_reals_authenticated": 0,
+          "fp_reals_as_fake": 0,
+          "reals_abstentions": 0
+        }
+      }
+    },
+    "gen_1": {
+      "production_ensemble": {
+        "total_images": 20,
+        "strict_accuracy_percent": 5.0,
+        "fakes_total": 20,
+        "reals_total": 0,
+        "conclusive_count": 1,
+        "inconclusive_count": 0,
+        "no_face_count": 19,
+        "abstention_rate_percent": 95.0,
+        "abstention_ci_95": [
+          85.0,
+          100.0
+        ],
+        "fake_recall_all_fakes_percent": 5.0,
+        "fake_recall_ci_95": [
+          0.0,
+          15.0
+        ],
+        "fpr_on_authentic_percent": 0.0,
+        "fpr_ci_95": [
+          0.0,
+          0.0
+        ],
+        "conclusive_accuracy_percent": 100.0,
+        "conclusive_accuracy_ci_95": [
+          100.0,
+          100.0
+        ],
+        "real_recall_percent": 0.0,
+        "confusion_matrix": {
+          "labels": [
+            "REAL",
+            "FAKE",
+            "INCONCLUSIVE",
+            "NO_FACE"
+          ],
+          "tp_fakes_detected": 1,
+          "fn_fakes_as_real": 0,
+          "fakes_abstentions": 19,
+          "tn_reals_authenticated": 0,
+          "fp_reals_as_fake": 0,
+          "reals_abstentions": 0
+        }
+      }
+    },
+    "gen_2": {
+      "production_ensemble": {
+        "total_images": 20,
+        "strict_accuracy_percent": 15.0,
+        "fakes_total": 20,
+        "reals_total": 0,
+        "conclusive_count": 3,
+        "inconclusive_count": 4,
+        "no_face_count": 13,
+        "abstention_rate_percent": 85.0,
+        "abstention_ci_95": [
+          69.88,
+          100.0
+        ],
+        "fake_recall_all_fakes_percent": 15.0,
+        "fake_recall_ci_95": [
+          0.0,
+          30.12
+        ],
+        "fpr_on_authentic_percent": 0.0,
+        "fpr_ci_95": [
+          0.0,
+          0.0
+        ],
+        "conclusive_accuracy_percent": 100.0,
+        "conclusive_accuracy_ci_95": [
+          100.0,
+          100.0
+        ],
+        "real_recall_percent": 0.0,
+        "confusion_matrix": {
+          "labels": [
+            "REAL",
+            "FAKE",
+            "INCONCLUSIVE",
+            "NO_FACE"
+          ],
+          "tp_fakes_detected": 3,
+          "fn_fakes_as_real": 0,
+          "fakes_abstentions": 17,
+          "tn_reals_authenticated": 0,
+          "fp_reals_as_fake": 0,
+          "reals_abstentions": 0
+        }
+      }
+    },
+    "gen_3": {
+      "production_ensemble": {
+        "total_images": 20,
+        "strict_accuracy_percent": 25.0,
+        "fakes_total": 20,
+        "reals_total": 0,
+        "conclusive_count": 5,
+        "inconclusive_count": 0,
+        "no_face_count": 15,
+        "abstention_rate_percent": 75.0,
+        "abstention_ci_95": [
+          55.0,
+          90.12
+        ],
+        "fake_recall_all_fakes_percent": 25.0,
+        "fake_recall_ci_95": [
+          9.88,
+          45.0
+        ],
+        "fpr_on_authentic_percent": 0.0,
+        "fpr_ci_95": [
+          0.0,
+          0.0
+        ],
+        "conclusive_accuracy_percent": 100.0,
+        "conclusive_accuracy_ci_95": [
+          100.0,
+          100.0
+        ],
+        "real_recall_percent": 0.0,
+        "confusion_matrix": {
+          "labels": [
+            "REAL",
+            "FAKE",
+            "INCONCLUSIVE",
+            "NO_FACE"
+          ],
+          "tp_fakes_detected": 5,
+          "fn_fakes_as_real": 0,
+          "fakes_abstentions": 15,
+          "tn_reals_authenticated": 0,
+          "fp_reals_as_fake": 0,
+          "reals_abstentions": 0
+        }
+      }
+    },
+    "gen_4": {
+      "production_ensemble": {
+        "total_images": 20,
+        "strict_accuracy_percent": 5.0,
+        "fakes_total": 20,
+        "reals_total": 0,
+        "conclusive_count": 1,
+        "inconclusive_count": 0,
+        "no_face_count": 19,
+        "abstention_rate_percent": 95.0,
+        "abstention_ci_95": [
+          85.0,
+          100.0
+        ],
+        "fake_recall_all_fakes_percent": 5.0,
+        "fake_recall_ci_95": [
+          0.0,
+          15.0
+        ],
+        "fpr_on_authentic_percent": 0.0,
+        "fpr_ci_95": [
+          0.0,
+          0.0
+        ],
+        "conclusive_accuracy_percent": 100.0,
+        "conclusive_accuracy_ci_95": [
+          100.0,
+          100.0
+        ],
+        "real_recall_percent": 0.0,
+        "confusion_matrix": {
+          "labels": [
+            "REAL",
+            "FAKE",
+            "INCONCLUSIVE",
+            "NO_FACE"
+          ],
+          "tp_fakes_detected": 1,
+          "fn_fakes_as_real": 0,
+          "fakes_abstentions": 19,
+          "tn_reals_authenticated": 0,
+          "fp_reals_as_fake": 0,
+          "reals_abstentions": 0
+        }
+      }
+    },
+    "gen_6": {
+      "production_ensemble": {
+        "total_images": 20,
+        "strict_accuracy_percent": 40.0,
+        "fakes_total": 20,
+        "reals_total": 0,
+        "conclusive_count": 8,
+        "inconclusive_count": 0,
+        "no_face_count": 12,
+        "abstention_rate_percent": 60.0,
+        "abstention_ci_95": [
+          40.0,
+          85.0
+        ],
+        "fake_recall_all_fakes_percent": 40.0,
+        "fake_recall_ci_95": [
+          15.0,
+          60.0
+        ],
+        "fpr_on_authentic_percent": 0.0,
+        "fpr_ci_95": [
+          0.0,
+          0.0
+        ],
+        "conclusive_accuracy_percent": 100.0,
+        "conclusive_accuracy_ci_95": [
+          100.0,
+          100.0
+        ],
+        "real_recall_percent": 0.0,
+        "confusion_matrix": {
+          "labels": [
+            "REAL",
+            "FAKE",
+            "INCONCLUSIVE",
+            "NO_FACE"
+          ],
+          "tp_fakes_detected": 8,
+          "fn_fakes_as_real": 0,
+          "fakes_abstentions": 12,
+          "tn_reals_authenticated": 0,
+          "fp_reals_as_fake": 0,
+          "reals_abstentions": 0
+        }
+      }
+    },
+    "sd15_people": {
+      "production_ensemble": {
+        "total_images": 35,
+        "strict_accuracy_percent": 97.14,
+        "fakes_total": 35,
+        "reals_total": 0,
+        "conclusive_count": 34,
+        "inconclusive_count": 1,
+        "no_face_count": 0,
+        "abstention_rate_percent": 2.86,
+        "abstention_ci_95": [
+          0.0,
+          8.57
+        ],
+        "fake_recall_all_fakes_percent": 97.14,
+        "fake_recall_ci_95": [
+          91.43,
+          100.0
+        ],
+        "fpr_on_authentic_percent": 0.0,
+        "fpr_ci_95": [
+          0.0,
+          0.0
+        ],
+        "conclusive_accuracy_percent": 100.0,
+        "conclusive_accuracy_ci_95": [
+          100.0,
+          100.0
+        ],
+        "real_recall_percent": 0.0,
+        "confusion_matrix": {
+          "labels": [
+            "REAL",
+            "FAKE",
+            "INCONCLUSIVE",
+            "NO_FACE"
+          ],
+          "tp_fakes_detected": 34,
+          "fn_fakes_as_real": 0,
+          "fakes_abstentions": 1,
+          "tn_reals_authenticated": 0,
+          "fp_reals_as_fake": 0,
+          "reals_abstentions": 0
+        }
+      }
+    },
+    "midjourney_people": {
+      "production_ensemble": {
+        "total_images": 71,
+        "strict_accuracy_percent": 69.01,
+        "fakes_total": 71,
+        "reals_total": 0,
+        "conclusive_count": 49,
+        "inconclusive_count": 6,
+        "no_face_count": 16,
+        "abstention_rate_percent": 30.99,
+        "abstention_ci_95": [
+          21.13,
+          42.25
+        ],
+        "fake_recall_all_fakes_percent": 69.01,
+        "fake_recall_ci_95": [
+          57.75,
+          78.87
+        ],
+        "fpr_on_authentic_percent": 0.0,
+        "fpr_ci_95": [
+          0.0,
+          0.0
+        ],
+        "conclusive_accuracy_percent": 100.0,
+        "conclusive_accuracy_ci_95": [
+          100.0,
+          100.0
+        ],
+        "real_recall_percent": 0.0,
+        "confusion_matrix": {
+          "labels": [
+            "REAL",
+            "FAKE",
+            "INCONCLUSIVE",
+            "NO_FACE"
+          ],
+          "tp_fakes_detected": 49,
+          "fn_fakes_as_real": 0,
+          "fakes_abstentions": 22,
+          "tn_reals_authenticated": 0,
+          "fp_reals_as_fake": 0,
+          "reals_abstentions": 0
+        }
+      }
+    },
+    "paired_insight": {
+      "production_ensemble": {
+        "total_images": 119,
+        "strict_accuracy_percent": 72.27,
+        "fakes_total": 119,
+        "reals_total": 0,
+        "conclusive_count": 90,
+        "inconclusive_count": 27,
+        "no_face_count": 2,
+        "abstention_rate_percent": 24.37,
+        "abstention_ci_95": [
+          16.81,
+          31.93
+        ],
+        "fake_recall_all_fakes_percent": 72.27,
+        "fake_recall_ci_95": [
+          64.71,
+          79.01
+        ],
+        "fpr_on_authentic_percent": 0.0,
+        "fpr_ci_95": [
+          0.0,
+          0.0
+        ],
+        "conclusive_accuracy_percent": 95.56,
+        "conclusive_accuracy_ci_95": [
+          91.11,
+          98.89
+        ],
+        "real_recall_percent": 0.0,
+        "confusion_matrix": {
+          "labels": [
+            "REAL",
+            "FAKE",
+            "INCONCLUSIVE",
+            "NO_FACE"
+          ],
+          "tp_fakes_detected": 86,
+          "fn_fakes_as_real": 4,
+          "fakes_abstentions": 29,
+          "tn_reals_authenticated": 0,
+          "fp_reals_as_fake": 0,
+          "reals_abstentions": 0
+        }
+      }
+    }
+  },
+  "by_subset": {
+    "new_images": {
+      "total_images": 375,
+      "strict_accuracy_percent": 29.33,
+      "fakes_total": 175,
+      "reals_total": 200,
+      "conclusive_count": 119,
+      "inconclusive_count": 32,
+      "no_face_count": 224,
+      "abstention_rate_percent": 68.27,
+      "abstention_ci_95": [
+        63.47,
+        73.07
+      ],
+      "fake_recall_all_fakes_percent": 31.43,
+      "fake_recall_ci_95": [
+        25.14,
+        37.71
+      ],
+      "fpr_on_authentic_percent": 4.5,
+      "fpr_ci_95": [
+        2.0,
+        7.5
+      ],
+      "conclusive_accuracy_percent": 92.44,
+      "conclusive_accuracy_ci_95": [
+        87.39,
+        96.64
+      ],
+      "real_recall_percent": 27.5,
+      "confusion_matrix": {
+        "labels": [
+          "REAL",
+          "FAKE",
+          "INCONCLUSIVE",
+          "NO_FACE"
+        ],
+        "tp_fakes_detected": 55,
+        "fn_fakes_as_real": 0,
+        "fakes_abstentions": 120,
+        "tn_reals_authenticated": 55,
+        "fp_reals_as_fake": 9,
+        "reals_abstentions": 136
+      }
+    },
+    "generated_portraits": {
+      "total_images": 142,
+      "strict_accuracy_percent": 73.94,
+      "fakes_total": 71,
+      "reals_total": 71,
+      "conclusive_count": 110,
+      "inconclusive_count": 16,
+      "no_face_count": 16,
+      "abstention_rate_percent": 22.54,
+      "abstention_ci_95": [
+        16.2,
+        29.58
+      ],
+      "fake_recall_all_fakes_percent": 69.01,
+      "fake_recall_ci_95": [
+        57.75,
+        78.87
+      ],
+      "fpr_on_authentic_percent": 7.04,
+      "fpr_ci_95": [
+        1.41,
+        14.08
+      ],
+      "conclusive_accuracy_percent": 95.45,
+      "conclusive_accuracy_ci_95": [
+        90.91,
+        99.09
+      ],
+      "real_recall_percent": 78.87,
+      "confusion_matrix": {
+        "labels": [
+          "REAL",
+          "FAKE",
+          "INCONCLUSIVE",
+          "NO_FACE"
+        ],
+        "tp_fakes_detected": 49,
+        "fn_fakes_as_real": 0,
+        "fakes_abstentions": 22,
+        "tn_reals_authenticated": 56,
+        "fp_reals_as_fake": 5,
+        "reals_abstentions": 10
+      }
+    },
+    "matched_pairs": {
+      "total_images": 238,
+      "strict_accuracy_percent": 71.01,
+      "fakes_total": 119,
+      "reals_total": 119,
+      "conclusive_count": 183,
+      "inconclusive_count": 53,
+      "no_face_count": 2,
+      "abstention_rate_percent": 23.11,
+      "abstention_ci_95": [
+        17.65,
+        29.41
+      ],
+      "fake_recall_all_fakes_percent": 72.27,
+      "fake_recall_ci_95": [
+        64.71,
+        79.01
+      ],
+      "fpr_on_authentic_percent": 8.4,
+      "fpr_ci_95": [
+        3.36,
+        13.47
+      ],
+      "conclusive_accuracy_percent": 92.35,
+      "conclusive_accuracy_ci_95": [
+        87.98,
+        96.17
+      ],
+      "real_recall_percent": 69.75,
+      "confusion_matrix": {
+        "labels": [
+          "REAL",
+          "FAKE",
+          "INCONCLUSIVE",
+          "NO_FACE"
+        ],
+        "tp_fakes_detected": 86,
+        "fn_fakes_as_real": 4,
+        "fakes_abstentions": 29,
+        "tn_reals_authenticated": 83,
+        "fp_reals_as_fake": 10,
+        "reals_abstentions": 26
+      }
+    },
+    "celeba_photos": {
+      "total_images": 120,
+      "strict_accuracy_percent": 96.67,
+      "fakes_total": 0,
+      "reals_total": 120,
+      "conclusive_count": 118,
+      "inconclusive_count": 2,
+      "no_face_count": 0,
+      "abstention_rate_percent": 1.67,
+      "abstention_ci_95": [
+        0.0,
+        4.17
+      ],
+      "fake_recall_all_fakes_percent": 0.0,
+      "fake_recall_ci_95": [
+        0.0,
+        0.0
+      ],
+      "fpr_on_authentic_percent": 1.67,
+      "fpr_ci_95": [
+        0.0,
+        4.17
+      ],
+      "conclusive_accuracy_percent": 98.31,
+      "conclusive_accuracy_ci_95": [
+        95.76,
+        100.0
+      ],
+      "real_recall_percent": 96.67,
+      "confusion_matrix": {
+        "labels": [
+          "REAL",
+          "FAKE",
+          "INCONCLUSIVE",
+          "NO_FACE"
+        ],
+        "tp_fakes_detected": 0,
+        "fn_fakes_as_real": 0,
+        "fakes_abstentions": 0,
+        "tn_reals_authenticated": 116,
+        "fp_reals_as_fake": 2,
+        "reals_abstentions": 2
+      }
+    }
+  }
+}

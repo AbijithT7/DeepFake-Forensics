@@ -1,6 +1,8 @@
 """Tests for external-dataset discovery, production metrics, and artifact generation."""
 from __future__ import annotations
 
+import hashlib
+import tempfile
 import unittest
 from unittest.mock import mock_open, patch
 from pathlib import Path
@@ -98,6 +100,7 @@ class TestExternalEvaluation(unittest.TestCase):
         ]
         m = compute_production_metrics(records, "production_verdict")
         self.assertEqual(m["total_images"], 4)
+        self.assertEqual(m["strict_accuracy_percent"], 50.0)
         self.assertEqual(m["abstention_rate_percent"], 25.0)
         self.assertEqual(m["fake_recall_all_fakes_percent"], 50.0)
         self.assertEqual(m["fpr_on_authentic_percent"], 50.0)
@@ -108,6 +111,31 @@ class TestExternalEvaluation(unittest.TestCase):
         with patch.object(Path, "is_dir", return_value=False):
             with self.assertRaises(ValueError):
                 list(iter_dataset(Path("mock")))
+
+    def test_no_face_is_counted_separately_among_abstentions(self):
+        metrics = compute_production_metrics([
+            {"actual_label": "REAL", "production_verdict": "NO_FACE"},
+            {"actual_label": "FAKE", "production_verdict": "INCONCLUSIVE"},
+        ])
+        self.assertEqual(metrics["no_face_count"], 1)
+        self.assertEqual(metrics["inconclusive_count"], 1)
+        self.assertEqual(metrics["abstention_rate_percent"], 100.)
+        self.assertEqual(metrics["confusion_matrix"]["reals_abstentions"], 1)
+
+    def test_manifest_evaluates_only_test_rows_and_verifies_the_image(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            photo = root / "photo.jpg"
+            photo.write_bytes(b"sample file")
+            digest = hashlib.sha256(photo.read_bytes()).hexdigest()
+            manifest = root / "images.csv"
+            manifest.write_text("path,label,split,sha256\n"
+                                "training.jpg,FAKE,train,\n"
+                                f"photo.jpg,REAL,test,{digest}\n")
+            self.assertEqual([r["path"] for r in iter_dataset(manifest)], [str(photo.resolve())])
+            photo.write_bytes(b"different file")
+            with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                list(iter_dataset(manifest))
 
 
 if __name__ == "__main__":

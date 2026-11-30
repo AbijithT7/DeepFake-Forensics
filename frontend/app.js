@@ -289,20 +289,24 @@ document.addEventListener("DOMContentLoaded", () => {
         const finalPred = data.final_prediction || predictions[0];
         gradcamFacesContainer.innerHTML = "";
 
-        if (predictions.length === 0) {
-            showError("No face could be analyzed in this image.");
+        if (!finalPred) {
+            showError("The service returned no image verdict.");
             return;
         }
 
         // 1. Render Grad-CAM Section (Step 2)
-        [finalPred].forEach((pred, index) => {
+        const faces = predictions.filter(pred => pred.face_id > 0);
+        if (faces.length === 0) {
+            gradcamFacesContainer.textContent = "No face crop is available for Grad-CAM.";
+        }
+        faces.forEach(pred => {
             const block = document.createElement("div");
             block.className = "face-gradcam-block";
 
             const faceLabel = pred.label || "INCONCLUSIVE";
             const faceHeader = `
                 <div class="face-gradcam-header">
-                    <span class="face-index-tag">Fused face analysis</span>
+                    <span class="face-index-tag">Face ${pred.face_id}</span>
                     <span class="face-mini-badge ${faceLabel}">${faceLabel}</span>
                 </div>
             `;
@@ -366,16 +370,12 @@ document.addEventListener("DOMContentLoaded", () => {
             gradcamFacesContainer.appendChild(block);
         });
 
-        // 2. Render model diagnostics and the final v3 verdict
+        // Render the image verdict returned by the API.
         const primaryPred = finalPred;
         const activeEngine = data.active_verdict_engine || primaryPred.verdict_engine || "v3";
         const rawVerdict = data.verdict || primaryPred.verdict || primaryPred.label || "INCONCLUSIVE";
         
-        // In v3, REAL is strictly prohibited:
-        let overallLabel = rawVerdict.toUpperCase();
-        if (activeEngine === "v3" && overallLabel === "REAL") {
-            overallLabel = "INCONCLUSIVE";
-        }
+        const overallLabel = data.faces_detected === 0 ? "NO_FACE" : rawVerdict.toUpperCase();
 
         const verdictReason = data.verdict_reason || primaryPred.verdict_reason || primaryPred.reason || "no_high_confidence_fake_signal";
         const availableScores = data.available_scores || primaryPred.available_scores || {};
@@ -400,16 +400,37 @@ document.addEventListener("DOMContentLoaded", () => {
         }
 
         // 3. Populate Primary Verdict Banner
-        outcomeBadge.textContent = overallLabel;
+        outcomeBadge.textContent = overallLabel === "NO_FACE" ? "Face cannot be found" : overallLabel;
         outcomeBadge.className = `outcome-badge ${overallLabel}`;
         resultStepCard.className = `card step-card result-card verdict-${overallLabel.toLowerCase()}`;
 
         const triggerSummaryBanner = document.getElementById("triggerSummaryBanner");
         const verdictEngineLabel = document.getElementById("verdictEngineLabel");
         if (verdictEngineLabel) {
-            verdictEngineLabel.textContent = activeEngine === "legacy" ? "Legacy Fusion" : "Specialist Engine v3";
+            verdictEngineLabel.textContent = activeEngine === "legacy" ? "Legacy Fusion" : `Image verdict · ${activeEngine}`;
         }
 
+        const noFace = overallLabel === "NO_FACE";
+        document.getElementById("gradcamStepCard").classList.toggle("hidden", noFace);
+        document.getElementById("diagnosticsDetails").classList.toggle("hidden", noFace);
+        if (noFace || activeEngine === "face_ensemble") {
+            triggerSummaryBanner?.classList.add("hidden");
+            verdictEngineLabel.textContent = noFace ? "Face detection" : "Overall verdict";
+            scoreValue.textContent = primaryPred.score == null ? "" : formatScore(primaryPred.score);
+            fusionReason.textContent = noFace ? "" : data.message;
+            explanationTitle.textContent = noFace ? "Choose another image" : "Face analysis";
+            explanationIcon.textContent = "🔍";
+            explanationText.textContent = noFace ? "Upload an image with a visible human face." : verdictReason.replace(/_/g, " ");
+            const values = Object.entries(availableScores).map(([name, value]) => {
+                const row = document.createElement("p");
+                row.textContent = name.replaceAll("_", " ") + " · fake score " + formatScore(value);
+                return row;
+            });
+            modelDiagnostics.replaceChildren(...values);
+            analysisResultsWrapper.classList.remove("hidden");
+            resultStepCard.scrollIntoView({ behavior: "smooth", block: "start" });
+            return;
+        }
         if (overallLabel === "FAKE") {
             scoreValue.textContent = primaryPred.score != null ? formatScore(primaryPred.score) : "FAKE";
             fusionReason.textContent = primaryTrigger ? `Triggered by ${primaryTrigger}` : "Specialist threshold exceeded";
@@ -428,7 +449,7 @@ document.addEventListener("DOMContentLoaded", () => {
                         ${primaryTrigger ? `<span class="primary-trigger-pill">Primary: ${primaryTrigger}</span>` : ""}
                     </div>
                     <p style="font-size: 0.85rem; color: #7f1d1d; margin: 0 0 6px 0;">
-                        One or more calibrated specialists exceeded their high-confidence detection threshold:
+                        Detection signals supporting this verdict
                     </p>
                     <div class="triggering-models-list">${triggerTagsHtml}</div>
                 `;
@@ -436,7 +457,16 @@ document.addEventListener("DOMContentLoaded", () => {
 
             explanationIcon.textContent = "🚨";
             explanationTitle.textContent = "Synthetic / AI-Generated Manipulation Detected";
-            explanationText.textContent = `At least one specialist detector triggered a high-confidence FAKE signal (${triggeringModels.join(", ")}). The Grad-CAM heatmap shows EfficientNet convolutional attention, not forensic proof of manipulation.`;
+            explanationText.textContent = primaryPred.fusion?.policy && activeEngine === "v4" ? primaryPred.fusion.policy : fusionReason.textContent;
+        } else if (overallLabel === "REAL") {
+            scoreValue.textContent = formatScore(primaryPred.score);
+            fusionReason.textContent = verdictReason.replace(/_/g, " ");
+            triggerSummaryBanner?.classList.add("hidden");
+            explanationIcon.textContent = "✓";
+            explanationTitle.textContent = "Image appears real";
+            explanationText.textContent = verdictReason === "portrait_specialists_support_real"
+                ? "Both face specialists supported a genuine portrait, reducing the classifier’s StyleGAN signal."
+                : activeEngine === "v4" ? "The whole-image classifier found evidence consistent with a photograph." : "The primary detectors agree on a real result.";
         } else {
             // INCONCLUSIVE
             scoreValue.textContent = "INCONCLUSIVE";
@@ -449,11 +479,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
             explanationIcon.textContent = "ℹ️";
             explanationTitle.textContent = "Inconclusive Analysis";
-            explanationText.textContent = "No manipulation detected by these models. This does not confirm the image is authentic.";
+            explanationText.textContent = "The available evidence is insufficient for a real or fake verdict.";
         }
 
         // 4. Populate Collapsed Details Section: 5 Specialist Table
         const specialistSpecs = [
+            ...(activeEngine === "v4" ? [{ key: "authenticity", name: "Image authenticity classifier", input: primaryPred.authenticity?.context_face_id ? `Whole image and face ${primaryPred.authenticity.context_face_id}` : "Whole image", arch: "Community Forensics ViT + fitted head" }] : []),
             { key: "efficientnet", name: "EfficientNet-B0", input: "SCRFD face crop (15% margin)", arch: "CNN (224x224)" },
             { key: "vit", name: "Original ViT", input: "Uncropped full image", arch: "Vision Transformer (224x224)" },
             { key: "community_vit", name: "Community Forensics ViT", input: "Uncropped full image", arch: "Vision Transformer (384x384)" },
@@ -464,7 +495,7 @@ document.addEventListener("DOMContentLoaded", () => {
         let tableRowsHtml = specialistSpecs.map(spec => {
             const isUnavailable = unavailableModels.includes(spec.key) || !(spec.key in availableScores);
             const score = availableScores[spec.key];
-            const thresh = thresholds[spec.key] != null ? thresholds[spec.key] : 0.90;
+            const thresh = thresholds[spec.key];
             const didFire = triggeringModels.includes(spec.key);
             const isPrimary = (spec.key === primaryTrigger);
 
@@ -475,6 +506,11 @@ document.addEventListener("DOMContentLoaded", () => {
                 statusBadge = `<span class="trigger-status-badge primary">Primary Trigger</span>`;
             } else if (didFire) {
                 statusBadge = `<span class="trigger-status-badge fired">Triggered</span>`;
+            } else if (activeEngine === "v4") {
+                const signal = spec.key === "authenticity"
+                    ? (primaryPred.authenticity.score >= thresh && score !== 0.5 ? primaryPred.authenticity.label : "Inconclusive")
+                    : "Supporting score";
+                statusBadge = `<span class="trigger-status-badge">${signal}</span>`;
             } else {
                 statusBadge = `<span class="trigger-status-badge not-fired">Below Threshold</span>`;
             }

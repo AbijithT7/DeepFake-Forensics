@@ -114,4 +114,7 @@ frontend/legacy_vanilla/
 stitch_exports/
 scratch/
 frontendsample*.png
+.hyperframes/
+**/.hyperframes/
+
 

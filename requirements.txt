@@ -11,7 +11,7 @@ opencv-python>=4.8.0
 onnxruntime>=1.15.0
 
 # Transformers, Hub & Architectures
-transformers>=4.40.0
+transformers>=5.4.0
 huggingface-hub>=0.22.0
 timm>=0.9.0
 efficientnet-pytorch>=0.7.1

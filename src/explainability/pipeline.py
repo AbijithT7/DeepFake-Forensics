@@ -6,7 +6,7 @@ Uses the unified DeepFakeInferenceEngine:
 2. Pre-classification face quality and visibility validation.
 3. EfficientNet-B0 inference on detected face crops.
 4. Standard Grad-CAM spatial attribution heatmap and clean overlay generation.
-5. Never falls back to classifying the full original image.
+5. Reports the active engine's image verdict alongside any face explanations.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ import sys
 from typing import Any, Dict, Optional, Union
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 import torch
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -25,6 +25,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.explainability.visualizer import GradCAMVisualizer
+from src.image_detection.community_forensics_vit import visible_rgb
 from src.image_detection.inference import (
     DEFAULT_UNCERTAINTY_THRESHOLD,
     DeepFakeInferenceEngine,
@@ -78,9 +79,9 @@ class ExplainabilityPipeline:
                 raise FileNotFoundError(f"Image not found: {p}")
             stem = p.stem
             with Image.open(p) as img:
-                orig_pil = img.convert("RGB")
+                orig_pil = visible_rgb(ImageOps.exif_transpose(img))
         elif isinstance(image_input, Image.Image):
-            orig_pil = image_input.convert("RGB")
+            orig_pil = visible_rgb(ImageOps.exif_transpose(image_input))
         else:
             raise TypeError(f"Unsupported image input type: {type(image_input)}")
 
@@ -135,16 +136,19 @@ class ExplainabilityPipeline:
     def _print_summary(self, result: ImageInferenceResult, image_name: str) -> None:
         """Print a structured console summary."""
         print("\n" + "=" * 70)
-        print(" DEEPFAKE FORENSICS: EFFICIENTNET-B0 INFERENCE & GRAD-CAM REPORT")
+        print(" DEEPFAKE FORENSICS: IMAGE VERDICT & EFFICIENTNET-B0 GRAD-CAM REPORT")
         print("=" * 70)
         print(f" Image:             {image_name}")
         print(f" Faces Detected:    {result.faces_detected} (SCRFD)")
         print(f" Status:            {result.status.upper()}")
         print(f" Device:            {result.execution_device.upper()}")
         print(f" Classifier:        {result.model_name}")
+        print(f" Image verdict:     {result.final_prediction.label}")
+        if result.message:
+            print(f" {result.message}")
         print("-" * 70)
 
-        for p in result.predictions:
+        for p in (prediction for prediction in result.predictions if prediction.face_id > 0):
             print(f" Face #{p.face_id}:")
             print(f"   Outcome:         {p.label}")
             if p.score is not None:

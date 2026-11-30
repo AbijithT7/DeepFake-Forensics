@@ -19,6 +19,7 @@ Verifies:
 from __future__ import annotations
 
 import io
+import re
 import unittest
 from pathlib import Path
 
@@ -75,7 +76,15 @@ class TestBackendAPI(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
 
         data = response.json()
-        self.assertEqual(data["default_model"], "efficientnet")
+        if app.state.engine.active_engine == "face_ensemble":
+            self.assertEqual(data["default_model"], "face_ensemble")
+            self.assertEqual(len(data["decision_rule"]["inputs"]), 7)
+            self.assertEqual(data["authenticity_model"]["status"], "loaded")
+        elif app.state.engine.active_engine == "v4":
+            self.assertEqual(data["default_model"], "authenticity")
+            self.assertEqual(data["authenticity_model"]["status"], "loaded")
+        else:
+            self.assertEqual(data["default_model"], "efficientnet")
         self.assertEqual(data["primary_model"]["name"], "EfficientNet-B0")
         self.assertEqual(data["primary_model"]["classes"], ["FAKE", "REAL"])
         self.assertEqual(data["primary_model"]["score_type"], "uncalibrated_model_score")
@@ -101,7 +110,11 @@ class TestBackendAPI(unittest.TestCase):
         expected_status = "inconclusive" if (engine.active_engine == "v3" and not engine.allow_real) else "success"
         self.assertEqual(data["status"], expected_status)
         self.assertGreaterEqual(data["faces_detected"], 1)
-        self.assertEqual(data["model_name"], "EfficientNet-B0")
+        if engine.active_engine in ("v4", "face_ensemble"):
+            self.assertEqual(data["verdict"], "REAL")
+            self.assertEqual(data["final_prediction"]["prediction_scope"], "image")
+        else:
+            self.assertEqual(data["model_name"], "EfficientNet-B0")
 
         pred = data["predictions"][0]
         self.assertEqual(pred["face_id"], 1)
@@ -130,25 +143,33 @@ class TestBackendAPI(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         data = response.json()
         engine = app.state.engine
-        if engine.active_engine == "v3":
+        if engine.active_engine != "legacy":
             self.assertEqual(data["status"], "success")
         else:
             self.assertEqual(data["status"], "inconclusive")
         self.assertGreaterEqual(data["faces_detected"], 1)
         pred = data["predictions"][0]
-        if engine.active_engine == "v3":
+        if engine.active_engine == "face_ensemble":
+            self.assertEqual(data["verdict"], "FAKE")
+            self.assertEqual(pred["label"], pred["fusion"]["label"])
+            self.assertEqual(pred["probabilities"]["FAKE"], data["final_prediction"]["score"])
+        elif engine.active_engine == "v4":
+            self.assertEqual(data["verdict"], "FAKE")
+            self.assertEqual(pred["verdict_reason"], "face_specialists_agree_fake")
+        elif engine.active_engine == "v3":
             self.assertEqual(pred["label"], "FAKE")
             self.assertEqual(pred["verdict_reason"], "specialist_threshold_exceeded")
         else:
             self.assertEqual(pred["label"], "INCONCLUSIVE")
-        self.assertEqual(pred["fusion"]["reason"], "model_disagreement")
+        if engine.active_engine != "face_ensemble":
+            self.assertEqual(pred["fusion"]["reason"], "model_disagreement")
         self.assertEqual(pred["score_type"], "uncalibrated_model_score")
         self.assertIn("hybrid_srm", pred)
         self.assertEqual(pred["hybrid_srm"]["label"], "FAKE")
         self.assertTrue(pred["hybrid_srm"]["loaded"])
 
     def test_05_predict_no_face_image(self):
-        """Test POST /predict/image on a landscape with no faces returns INCONCLUSIVE."""
+        """Test POST /predict/image on a landscape with no faces returns NO_FACE."""
         with open(self.noface_image_path, "rb") as f:
             response = self.client.post(
                 "/predict/image",
@@ -157,14 +178,14 @@ class TestBackendAPI(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         data = response.json()
-        self.assertEqual(data["status"], "inconclusive")
         self.assertEqual(data["faces_detected"], 0)
-        self.assertIn("No human faces detected", data["message"])
-
-        pred = data["predictions"][0]
-        self.assertEqual(pred["label"], "INCONCLUSIVE")
-        self.assertEqual(pred["reason"], "no_face_detected")
-        self.assertIsNone(pred["score"])
+        self.assertEqual(data["status"], "no_face_detected")
+        self.assertEqual(data["message"], "Face cannot be found.")
+        self.assertEqual(data["verdict"], "NO_FACE")
+        self.assertEqual(data["verdict_reason"], "no_face_detected")
+        self.assertEqual(data["predictions"], [])
+        self.assertIsNone(data["final_prediction"]["score"])
+        self.assertEqual(data["available_scores"], {})
 
     def test_06_predict_multiple_faces(self):
         """Test POST /predict/image on multi-face image analyzes each face."""
@@ -243,9 +264,12 @@ class TestBackendAPI(unittest.TestCase):
         """Test that the web frontend UI and static assets are served properly."""
         resp_root = self.client.get("/")
         self.assertEqual(resp_root.status_code, 200)
-        self.assertIn("DeepFake Forensics", resp_root.text)
-        self.assertIn("styles.css", resp_root.text)
-        self.assertIn("app.js", resp_root.text)
+        script = re.search(r'<script[^>]* src="([^"]+\.js)"', resp_root.text)
+        stylesheet = re.search(r'<link[^>]* href="([^"]+\.css)"', resp_root.text)
+        self.assertIsNotNone(script)
+        self.assertIsNotNone(stylesheet)
+        self.assertEqual(self.client.get(script.group(1)).status_code, 200)
+        self.assertEqual(self.client.get(stylesheet.group(1)).status_code, 200)
 
         resp_css = self.client.get("/static/styles.css")
         self.assertEqual(resp_css.status_code, 200)

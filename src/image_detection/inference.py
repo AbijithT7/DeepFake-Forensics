@@ -1,21 +1,4 @@
-"""
-Face-Only DeepFake Forensic Inference Engine (EfficientNet-B0).
-
-CRITICAL CONSTRAINTS:
-1. Focuses ONLY on EfficientNet-B0.
-2. Analyzes ONLY detected face regions, never the full-scene photograph.
-3. Uses robust deep-learning face detection (SCRFD) with controlled margin cropping.
-4. Pre-classification face quality and visibility validation:
-   - no_face_detected
-   - low_face_detection_confidence
-   - face_too_small
-   - face_too_blurry
-   - face_not_usable (severe truncation or illumination/block occlusion)
-5. Never falls back to classifying the full original image.
-6. Exact EfficientNet-B0 ImageNet normalization and 224x224 input sizing.
-7. Uncalibrated decision thresholding with explicit INCONCLUSIVE states.
-8. Exposes modular Grad-CAM inputs for downstream explainability integration.
-"""
+"""Face detection, quality checks and ensemble inference for uploaded portraits."""
 
 from __future__ import annotations
 
@@ -27,7 +10,7 @@ import math
 import os
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -56,7 +39,8 @@ from src.image_detection.face_detector import (
     crop_face_with_controlled_margin,
     validate_face_quality,
 )
-from src.image_detection.community_forensics_vit import CommunityForensicsViTDetector
+from src.image_detection.community_forensics_vit import CommunityForensicsViTDetector, IMAGE_HEAD_PATH, visible_rgb
+from src.image_detection.face_ensemble import FACE_ENSEMBLE_PATH, SCORE_KEYS, FaceEnsemble
 from src.image_detection.hybrid_srm_detector import HybridDeepfakeDetector
 from src.image_detection.predict_efficientnet import load_efficientnet_model
 from src.image_detection.sbi_detector import SBIDetector
@@ -67,6 +51,14 @@ logger = logging.getLogger(__name__)
 DEFAULT_PRIMARY_CHECKPOINT = PROJECT_ROOT / "models" / "efficientnet_b0_best.pth"
 DEFAULT_UNCERTAINTY_THRESHOLD = 0.60
 SCORE_TYPE_UNSETTLED = "uncalibrated_model_score"
+IMAGE_VERDICT_SOURCE = "whole_image_and_face_specialists"
+FACE_AGREEMENT_THRESHOLD = 0.95
+VERDICT_SOURCES = {
+    "face_ensemble": "face_ensemble",
+    "v4": IMAGE_VERDICT_SOURCE,
+    "v3": "specialist_any_fake_v3",
+    "legacy": "two_model_agreement_legacy",
+}
 
 DEFAULT_SPECIALIST_ROUTING_MAP: Dict[str, List[str]] = {
     "REAL": ["efficientnet", "vit"],
@@ -187,7 +179,7 @@ def load_verdict_config(config_path: Optional[Union[str, Path]] = None) -> Dict[
         except Exception as err:
             logger.warning("Failed to parse verdict config %s: %s", cfg_file, err)
     return {
-        "active_engine": "v3",
+        "active_engine": "face_ensemble",
         "allow_real": False,
         "preprocessing": {
             "vit_uncropped": True,
@@ -443,6 +435,11 @@ class FaceCropArtifact:
     quality_reason: Optional[str] = None
 
 
+def largest_usable_face(artifacts: List[FaceCropArtifact]) -> Optional[FaceCropArtifact]:
+    return max((art for art in artifacts if art.is_usable and art.crop_pil is not None),
+               key=lambda art: art.crop_pil.width * art.crop_pil.height, default=None)
+
+
 def pil_to_base64_data_url(img: Image.Image, format: str = "JPEG") -> str:
     """Convert a PIL image to a base64 data URL string."""
     buf = io.BytesIO()
@@ -487,6 +484,10 @@ class FacePrediction:
     primary_trigger: Optional[str] = None
     thresholds: Optional[Dict[str, float]] = None
     v3_verdict: Optional[Dict[str, Any]] = None
+    authenticity: Optional[Dict[str, Any]] = None
+    portrait_context: Optional[Dict[str, Any]] = None
+    prediction_scope: str = "face"
+    quality_reason: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -518,13 +519,142 @@ class FacePrediction:
             "primary_trigger": self.primary_trigger,
             "thresholds": self.thresholds,
             "v3_verdict": self.v3_verdict,
+            "authenticity": self.authenticity,
+            "portrait_context": self.portrait_context,
+            "prediction_scope": self.prediction_scope,
+            "quality_reason": self.quality_reason,
         }
+
+
+def fake_score(prediction: Optional[Dict[str, Any]]) -> Optional[float]:
+    if not prediction or not prediction.get("loaded") or prediction.get("error"):
+        return None
+    value = (prediction.get("probabilities") or {}).get("FAKE")
+    return value if isinstance(value, (int, float)) and 0.0 <= value <= 1.0 else None
+
+
+def ensemble_face_result(models, ensemble: Optional[FaceEnsemble], threshold: float) -> dict:
+    scores = {key: score for key in SCORE_KEYS if (score := fake_score(models.get(key))) is not None}
+    missing = [key for key in SCORE_KEYS if key not in scores]
+    inputs = scores.copy()
+    if "efficientnet" in scores and "hybrid_srm" in scores:
+        # Both specialists distinguish StyleGAN from genuine portraits. Resolve only
+        # that part of each head; keep its face-swap and other generator evidence.
+        low, high = sorted((scores["efficientnet"], scores["hybrid_srm"]))
+        family_vote = low if low >= FACE_AGREEMENT_THRESHOLD else high if high <= 0.05 else None
+        for key in ("authenticity", "portrait_context"):
+            family = (models.get(key) or {}).get("rvf10k_scores")
+            if family_vote is not None and family and key in scores:
+                adjusted = scores[key] - family["stylegan"] + family_vote * (family["photo"] + family["stylegan"])
+                inputs[key] = min(1.0, max(0.0, adjusted))
+    label, score, fake = "INCONCLUSIVE", None, None
+    if ensemble is None or missing:
+        reason = "ensemble_unavailable" if ensemble is None else "ensemble_input_unavailable"
+    else:
+        fake = ensemble.predict_fake(inputs)
+        winning_score = max(fake, 1 - fake)
+        if fake != 0.5 and winning_score >= threshold:
+            label = "FAKE" if fake > 0.5 else "REAL"
+            score, reason = winning_score, "combined_face_score"
+        else:
+            reason = "uncertain_face_score"
+    return {"label": label, "score": score, "reason": reason, "fake_score": fake,
+            "available_scores": scores, "input_scores": inputs, "unavailable_models": missing, "threshold": threshold}
+
+
+def aggregate_face_ensemble(faces: List[FacePrediction]) -> FacePrediction:
+    """Any flagged face flags the upload. Every detected face must pass to call it real."""
+    flagged = [face for face in faces if face.label == "FAKE"]
+    uncertain = [face for face in faces if face.label == "INCONCLUSIVE"]
+    if flagged:
+        evidence = max(flagged, key=lambda face: face.score)
+    elif uncertain:
+        evidence = uncertain[0]
+    else:
+        evidence = min(faces, key=lambda face: face.score)
+    return replace(evidence, face_id=0, box=None, prediction_scope="image",
+                   fusion={**(evidence.fusion or {}), "evidence_face_id": evidence.face_id})
+
+
+def assess_face(efficientnet: dict, hybrid_srm: dict, threshold: float) -> tuple[str, Optional[float], str]:
+    """Require both face specialists to support the same class on this crop."""
+    scores = [fake_score(efficientnet), fake_score(hybrid_srm)]
+    if None in scores:
+        return "INCONCLUSIVE", None, "face_specialist_unavailable"
+    cutoff = max(FACE_AGREEMENT_THRESHOLD, threshold)
+    if min(scores) >= cutoff:
+        return "FAKE", min(scores), "face_specialists_agree_fake"
+    if 1.0 - max(scores) >= cutoff:
+        return "REAL", 1.0 - max(scores), "face_specialists_agree_real"
+    return "INCONCLUSIVE", None, "insufficient_face_agreement"
+
+
+def assess_whole_image(
+    image: Image.Image,
+    faces: List[FacePrediction],
+    authenticity: Optional[Dict[str, Any]],
+    vit: Optional[Dict[str, Any]],
+    community_vit: Optional[Dict[str, Any]],
+    threshold: float,
+) -> FacePrediction:
+    """Combine one whole-image assessment with corroboration on individual faces."""
+    fake_faces = [face for face in faces if face.label == "FAKE"]
+    representative = max(fake_faces, key=lambda face: face.score) if fake_faces else next(
+        (face for face in faces if face.efficientnet), faces[0] if faces else FacePrediction(0, "INCONCLUSIVE", None)
+    )
+    models = {
+        "authenticity": authenticity, "vit": vit, "community_vit": community_vit,
+        "efficientnet": representative.efficientnet, "sbi": representative.sbi,
+        "hybrid_srm": representative.hybrid_srm,
+    }
+    scores = {name: value for name, result in models.items() if (value := fake_score(result)) is not None}
+
+    label, score, reason = "INCONCLUSIVE", None, "image_classifier_unavailable"
+    triggers = []
+    fake = scores.get("authenticity")
+    family = (authenticity or {}).get("rvf10k_scores")
+    # The RVF10K specialist was trained on genuine portraits and StyleGAN.
+    # Resolve only that portion of the image head's prediction on the same face.
+    if (fake is not None and family and len(faces) == 1 and representative.label == "REAL" and representative.score is not None
+            and authenticity.get("context_face_id") == representative.face_id):
+        family_fake = (family["photo"] + family["stylegan"]) * (1.0 - representative.score)
+        fake = max(0.0, fake - max(0.0, family["stylegan"] - family_fake))
+    if min(image.size) < 32 or max(hi - lo for lo, hi in image.getextrema()) < 4:
+        reason = "insufficient_image_detail"
+    elif fake is not None and fake > 0.5 and fake >= threshold:
+        label, score, reason = "FAKE", fake, "whole_image_fake_signal"
+        triggers = ["authenticity"]
+    elif fake_faces:
+        label, score, reason = "FAKE", representative.score, "face_specialists_agree_fake"
+        triggers = ["efficientnet", "hybrid_srm"]
+    elif fake is not None and fake < 0.5 and 1.0 - fake >= threshold:
+        label, score, reason = "REAL", 1.0 - fake, "whole_image_real_signal"
+        if 1.0 - scores["authenticity"] < threshold:
+            reason = "portrait_specialists_support_real"
+    elif fake is not None:
+        reason = "uncertain_image_score"
+
+    face_threshold = max(FACE_AGREEMENT_THRESHOLD, threshold)
+    return replace(
+        representative, face_id=0, box=None, prediction_scope="image", quality_reason=None,
+        label=label, score=score, reason=reason, verdict_reason=reason, probabilities=None,
+        raw_logits=None, authenticity=authenticity, vit=vit, community_vit=community_vit,
+        verdict_engine="v4", verdict_source=IMAGE_VERDICT_SOURCE, v3_verdict=None,
+        available_scores=scores, unavailable_models=[key for key in models if key not in scores],
+        triggering_models=triggers, triggering_scores={key: scores[key] for key in triggers},
+        primary_trigger=max(triggers, key=scores.get, default=None),
+        thresholds={"authenticity": threshold, "efficientnet": face_threshold, "hybrid_srm": face_threshold},
+        fusion={"label": label, "score": score, "reason": reason, "image_fake_score": fake, "policy":
+                "The classifier scores the image with additional detail from its largest usable face. "
+                "Agreement on a single genuine-looking face can reduce the StyleGAN contribution. "
+                "Two face specialists can also flag manipulation on the same face."},
+    )
 
 
 @dataclass
 class ImageInferenceResult:
     """Structured inference response for an entire image."""
-    status: str  # "success" or "inconclusive"
+    status: str  # success, inconclusive or no_face_detected
     faces_detected: int
     model_name: str
     checkpoint_path: str
@@ -535,10 +665,13 @@ class ImageInferenceResult:
     shadow_routing: Optional[Dict[str, Any]] = None
     active_verdict_engine: str = "v3"
     verdict_source: str = "specialist_any_fake_v3"
+    image_prediction: Optional[FacePrediction] = None
 
     @property
     def final_prediction(self) -> FacePrediction:
         """One image verdict according to the active verdict engine."""
+        if self.image_prediction is not None:
+            return self.image_prediction
         if not self.predictions:
             return FacePrediction(
                 face_id=0,
@@ -757,14 +890,17 @@ class DeepFakeInferenceEngine:
         self.routing_policy = routing_policy
         self.safeguard_confidence_threshold = float(safeguard_confidence_threshold)
 
-        # Verdict engine configuration (v3 Specialist-Any-FAKE vs legacy)
         self.verdict_config = load_verdict_config(verdict_config_path)
-        configured_engine = os.environ.get("VERDICT_ENGINE") or self.verdict_config.get("active_engine", "v3")
-        if configured_engine not in ("v3", "legacy"):
-            raise ValueError(
-                f"Unknown verdict engine '{configured_engine}'. Supported engine: 'v3' (legacy also available)."
-            )
+        configured_engine = os.environ.get("VERDICT_ENGINE") or self.verdict_config.get("active_engine", "face_ensemble")
+        if configured_engine not in VERDICT_SOURCES:
+            raise ValueError(f"Unknown verdict engine '{configured_engine}'. Supported engines: {', '.join(VERDICT_SOURCES)}.")
         self.active_engine = configured_engine
+        self.face_ensemble = None
+        if self.active_engine == "face_ensemble":
+            try:
+                self.face_ensemble = FaceEnsemble.load()
+            except (OSError, KeyError, TypeError, ValueError) as err:
+                logger.error("Face ensemble unavailable: %s", err)
 
         # Shadow mode configuration:
         # Off by default. On only if explicitly specified, or enabled via environment variable
@@ -781,11 +917,13 @@ class DeepFakeInferenceEngine:
         else:
             self.load_router = bool(load_router)
         self._gradcam_lock = threading.Lock()
-        self.allow_real = bool(self.verdict_config.get("allow_real", False))
+        self.allow_real = self.active_engine in ("face_ensemble", "v4") or bool(self.verdict_config.get("allow_real", False))
         self.v3_thresholds = {k: float(v) for k, v in self.verdict_config.get("thresholds", {}).items()}
         self.preprocessing_config = self.verdict_config.get("preprocessing", {})
         self.vit_uncropped = bool(self.preprocessing_config.get("vit_uncropped", True))
         self.community_vit_uncropped = bool(self.preprocessing_config.get("community_vit_uncropped", True))
+        if self.active_engine == "v4":
+            self.vit_uncropped = self.community_vit_uncropped = True
 
         self.primary_model: Optional[DeepfakeEfficientNetB0] = None
         self.secondary_model: Optional[ViTDetector] = None
@@ -833,11 +971,13 @@ class DeepFakeInferenceEngine:
         Load EfficientNet-B0, ViT, Community Forensics ViT, SBI, Hybrid SRM, and ImageTypeRouter models into memory.
         """
         logger.info("Initializing primary model: EfficientNet-B0")
-        self.primary_model, _ = load_efficientnet_model(
-            checkpoint_path=self.primary_checkpoint,
-            device=self.device,
-        )
-        self.primary_model.eval()
+        try:
+            self.primary_model, _ = load_efficientnet_model(checkpoint_path=self.primary_checkpoint, device=self.device)
+            self.primary_model.eval()
+        except Exception:
+            if self.active_engine not in ("face_ensemble", "v4"):
+                raise
+            logger.exception("Failed to load EfficientNet face specialist")
         try:
             self.secondary_model = ViTDetector(
                 device=self.device,
@@ -854,6 +994,14 @@ class DeepFakeInferenceEngine:
         except Exception:
             self.community_vit_model = None
             logger.exception("Failed to load Community Forensics ViT detector")
+        if self.active_engine in ("face_ensemble", "v4") and self.community_vit_model is not None:
+            try:
+                head_path = FACE_ENSEMBLE_PATH if self.active_engine == "face_ensemble" else IMAGE_HEAD_PATH
+                self.community_vit_model.load_image_head(head_path)
+                if self.active_engine == "face_ensemble":
+                    self.community_vit_model.load_context_head(head_path, prefix="context_")
+            except (OSError, KeyError, ValueError) as err:
+                logger.error("Whole-image classifier unavailable: %s", err)
 
         try:
             self.sbi_model = SBIDetector(device=self.device)
@@ -890,6 +1038,9 @@ class DeepFakeInferenceEngine:
             and self.community_vit_model is not None
             and self.sbi_model is not None
             and self.hybrid_srm_model is not None
+            and (self.active_engine not in ("face_ensemble", "v4") or self.community_vit_model.image_head is not None)
+            and (self.active_engine != "face_ensemble" or
+                 (self.face_ensemble is not None and self.community_vit_model.context_head is not None))
         )
 
     def validate_and_read_image(
@@ -974,7 +1125,7 @@ class DeepFakeInferenceEngine:
                     rgb_arr = cv2.cvtColor(image_input, cv2.COLOR_BGR2RGB)
                     pil_raw = Image.fromarray(rgb_arr)
                 elif len(image_input.shape) == 3 and image_input.shape[2] == 4:
-                    rgb_arr = cv2.cvtColor(image_input, cv2.COLOR_BGRA2RGB)
+                    rgb_arr = cv2.cvtColor(image_input, cv2.COLOR_BGRA2RGBA)
                     pil_raw = Image.fromarray(rgb_arr)
                 else:
                     raise InvalidImageError(f"Unsupported image array shape: {image_input.shape}")
@@ -999,7 +1150,7 @@ class DeepFakeInferenceEngine:
                     pass
 
             # Convert cleanly to RGB (handles CMYK, palette, 16-bit, RGBA, grayscale)
-            pil_img = pil_transposed.convert("RGB")
+            pil_img = visible_rgb(pil_transposed)
 
             # Derive OpenCV array from the exact same decoded Pillow Image
             rgb_array = np.array(pil_img, dtype=np.uint8)
@@ -1078,17 +1229,9 @@ class DeepFakeInferenceEngine:
         include_gradcam: bool = False,
     ) -> ImageInferenceResult:
         """
-        Execute face-only deepfake detection on an image.
-
-        Guarantees:
-        - Only detected face crops are classified.
-        - The full photograph is NEVER classified.
-        - Low quality/truncated faces return INCONCLUSIVE with specific reasons.
+        Classify an upload and collect independent evidence from usable face crops.
         """
         t0_total = time.perf_counter()
-        if self.primary_model is None:
-            raise RuntimeError("EfficientNet-B0 model is not loaded.")
-
         if not (0.50 <= uncertainty_threshold <= 1.0):
             raise ValueError(
                 f"uncertainty_threshold must be between 0.50 and 1.00, got {uncertainty_threshold}"
@@ -1098,6 +1241,35 @@ class DeepFakeInferenceEngine:
         t0_decode = time.perf_counter()
         cv_img, pil_img = self.validate_and_read_image(image_input)
         t_decode = time.perf_counter() - t0_decode
+
+        face_artifacts = self.detect_and_crop_faces(cv_img)
+        self.crop_artifacts = {art.face_id: art for art in face_artifacts}
+        self.last_received_tensor_shape = None
+        usable_arts = [art for art in face_artifacts if art.is_usable and art.crop_pil is not None]
+        source = VERDICT_SOURCES[self.active_engine]
+        ensemble_mode = self.active_engine == "face_ensemble"
+        if not usable_arts:
+            rejected = [FacePrediction(
+                art.face_id, "INCONCLUSIVE", None, box=list(art.box),
+                reason=art.quality_reason, quality_reason=art.quality_reason,
+                face_crop_base64=pil_to_base64_data_url(art.crop_pil) if art.crop_pil else None,
+                verdict_engine=self.active_engine, verdict_source=source, verdict_reason="no_usable_face",
+            ) for art in face_artifacts]
+            reason = "no_usable_face" if rejected else "no_face_detected"
+            final = FacePrediction(
+                0, "INCONCLUSIVE" if rejected else "NO_FACE", None, reason=reason, prediction_scope="image",
+                verdict_reason=reason, verdict_engine=self.active_engine, verdict_source=source, available_scores={},
+            )
+            return ImageInferenceResult(
+                status="inconclusive" if rejected else "no_face_detected", faces_detected=len(rejected),
+                model_name="Face ensemble" if ensemble_mode else self.active_engine,
+                checkpoint_path=str(FACE_ENSEMBLE_PATH if ensemble_mode else self.primary_checkpoint),
+                execution_device=str(self.device), uncertainty_threshold=uncertainty_threshold,
+                predictions=rejected, image_prediction=final, active_verdict_engine=self.active_engine,
+                verdict_source=source, message="Detected faces did not pass the quality check." if rejected else "Face cannot be found.",
+            )
+        if self.primary_model is None and self.active_engine not in ("face_ensemble", "v4"):
+            raise RuntimeError("EfficientNet-B0 model is not loaded.")
 
         # 1b. Shadow Mode: Route image typology via ImageTypeRouter (if enabled)
         t0_router = time.perf_counter()
@@ -1142,13 +1314,18 @@ class DeepFakeInferenceEngine:
             router_conf,
         )
 
-        # 2. Run whole-image ViT specialists once per upload (before face loop)
+        context_face = largest_usable_face(face_artifacts) if self.active_engine == "v4" else None
+
+        # Run whole-image ViT specialists once per upload, before the per-face checks.
         vit_whole_image_result: Optional[Dict[str, Any]] = None
-        if self.secondary_model is not None and (self.active_engine == "v3" and self.vit_uncropped):
+        use_full_vit = self.active_engine in ("v3", "v4") and self.vit_uncropped
+        use_full_community = self.active_engine in ("v3", "v4") and self.community_vit_uncropped
+        if self.secondary_model is not None and use_full_vit:
             try:
                 vit_whole_image_result = dict(self.secondary_model.predict(pil_img))
                 vit_whole_image_result.update({
                     "loaded": True,
+                    "input_scope": "image",
                     "preprocessing": "ViTImageProcessor on full uncropped image",
                 })
             except Exception as vit_err:
@@ -1168,11 +1345,16 @@ class DeepFakeInferenceEngine:
             }
 
         community_vit_whole_image_result: Optional[Dict[str, Any]] = None
-        if self.community_vit_model is not None and (self.active_engine == "v3" and self.community_vit_uncropped):
+        if self.community_vit_model is not None and use_full_community:
             try:
-                community_vit_whole_image_result = dict(self.community_vit_model.predict(pil_img))
+                if context_face is None:
+                    community_result = self.community_vit_model.predict(pil_img)
+                else:
+                    community_result = self.community_vit_model.predict(pil_img, face_crop=context_face.crop_pil)
+                community_vit_whole_image_result = dict(community_result)
                 community_vit_whole_image_result.update({
                     "loaded": True,
+                    "input_scope": "image",
                     "preprocessing": "CLIP processor on full uncropped image (shortest-edge 440 + center-crop 384)",
                 })
             except Exception as cv_err:
@@ -1191,6 +1373,9 @@ class DeepFakeInferenceEngine:
                 "loaded": False,
             }
 
+        authenticity = (community_vit_whole_image_result or {}).pop("authenticity", None)
+        if authenticity is not None and context_face is not None:
+            authenticity["context_face_id"] = context_face.face_id
         # Collect available whole-image scores
         whole_image_scores: Dict[str, float] = {}
         for m_key, r_dict in [("vit", vit_whole_image_result), ("community_vit", community_vit_whole_image_result)]:
@@ -1204,162 +1389,18 @@ class DeepFakeInferenceEngine:
                     except (ValueError, TypeError):
                         pass
 
-        # 3. Detect and crop faces using SCRFD
-        face_artifacts = self.detect_and_crop_faces(cv_img)
-        self.crop_artifacts = {art.face_id: art for art in face_artifacts}
-
         display_model_name = "EfficientNet-B0"
         checkpoint_str = str(self.primary_checkpoint)
-
-        # 4. Case A: No faces detected in image -> INCONCLUSIVE
-        if len(face_artifacts) == 0:
-            logger.info("No face detected in image; returning INCONCLUSIVE.")
-            shadow_routing_data = {
-                "routing_policy": self.routing_policy,
-                "safeguard_threshold": self.safeguard_confidence_threshold,
-                "policy_reason": policy_reason,
-                "image_type": predicted_image_type,
-                "raw_image_type": raw_image_type,
-                "router_confidence": router_conf,
-                "is_rejected": is_rejected,
-                "rejection_reason": rejection_reason,
-                "router_probabilities": router_probs,
-                "selected_specialists": selected_display_names,
-                "selected_specialist_keys": selected_keys,
-                "shadow_verdict": {
-                    "label": "INCONCLUSIVE",
-                    "consensus": "inconclusive",
-                    "votes": {"REAL": 0, "FAKE": 0},
-                    "total_models": len(selected_keys),
-                    "reason": "no_usable_face" if self.active_engine == "v3" else "no_face_detected",
-                },
-                "production_verdict": {
-                    "label": "INCONCLUSIVE",
-                    "fusion_label": "INCONCLUSIVE",
-                    "combined_consensus_label": "INCONCLUSIVE",
-                    "combined_consensus": "inconclusive",
-                },
-                "verdicts_match": True,
-                "shadow_mode": bool(self.shadow_mode),
-            }
-            if self.active_engine == "v3":
-                no_face_available = dict(whole_image_scores)
-                no_face_unavailable = [k for k in self.v3_thresholds.keys() if k not in no_face_available]
-                v3_no_face = {
-                    "verdict": "INCONCLUSIVE",
-                    "reason": "no_usable_face",
-                    "available_scores": no_face_available,
-                    "unavailable_models": no_face_unavailable,
-                    "triggering_models": [],
-                    "triggering_scores": {},
-                    "primary_trigger": None,
-                    "thresholds": dict(self.v3_thresholds),
-                    "verdict_engine": "v3",
-                    "verdict_source": "specialist_any_fake_v3",
-                    "allow_real": self.allow_real,
-                }
-                return ImageInferenceResult(
-                    status="inconclusive",
-                    faces_detected=0,
-                    model_name=display_model_name,
-                    checkpoint_path=checkpoint_str,
-                    execution_device=str(self.device),
-                    uncertainty_threshold=uncertainty_threshold,
-                    message="No human faces detected in the image.",
-                    active_verdict_engine="v3",
-                    verdict_source="specialist_any_fake_v3",
-                    predictions=[
-                        FacePrediction(
-                            face_id=0,
-                            label="INCONCLUSIVE",
-                            score=None,
-                            score_type=SCORE_TYPE_UNSETTLED,
-                            box=None,
-                            probabilities=None,
-                            raw_logits=None,
-                            reason="no_face_detected",
-                            face_crop_base64=None,
-                            gradcam_heatmap_base64=None,
-                            gradcam_overlay_base64=None,
-                            efficientnet=None,
-                            vit=vit_whole_image_result,
-                            community_vit=community_vit_whole_image_result,
-                            sbi=None,
-                            hybrid_srm=None,
-                            fusion={"label": "INCONCLUSIVE", "score": None, "reason": "no_face_detected"},
-                            combined_result=None,
-                            shadow_routing=shadow_routing_data,
-                            verdict_source="specialist_any_fake_v3",
-                            verdict_engine="v3",
-                            verdict_reason="no_usable_face",
-                            available_scores=no_face_available,
-                            unavailable_models=no_face_unavailable,
-                            triggering_models=[],
-                            triggering_scores={},
-                            primary_trigger=None,
-                            thresholds=dict(self.v3_thresholds),
-                            v3_verdict=v3_no_face,
-                        )
-                    ],
-                    shadow_routing=shadow_routing_data,
-                )
-
-            return ImageInferenceResult(
-                status="inconclusive",
-                faces_detected=0,
-                model_name=display_model_name,
-                checkpoint_path=checkpoint_str,
-                execution_device=str(self.device),
-                uncertainty_threshold=uncertainty_threshold,
-                message="No human faces detected in the image.",
-                active_verdict_engine="legacy",
-                verdict_source="two_model_agreement_legacy",
-                predictions=[
-                    FacePrediction(
-                        face_id=0,
-                        label="INCONCLUSIVE",
-                        score=None,
-                        score_type=SCORE_TYPE_UNSETTLED,
-                        box=None,
-                        probabilities=None,
-                        raw_logits=None,
-                        reason="no_face_detected",
-                        face_crop_base64=None,
-                        gradcam_heatmap_base64=None,
-                        gradcam_overlay_base64=None,
-                        efficientnet=None,
-                        vit=None,
-                        community_vit=None,
-                        sbi=None,
-                        hybrid_srm=None,
-                        fusion={"label": "INCONCLUSIVE", "score": None, "reason": "no_face_detected"},
-                        combined_result={
-                            "label": "INCONCLUSIVE",
-                            "consensus": "inconclusive",
-                            "votes": {"REAL": 0, "FAKE": 0},
-                            "total_models": 5,
-                            "reason": "no_face_detected",
-                            "disclaimer": "Individual model scores are uncalibrated and cannot be directly averaged.",
-                            "low_confidence_models": [],
-                            "unavailable_models": [],
-                        },
-                        shadow_routing=shadow_routing_data,
-                        verdict_source="two_model_agreement_legacy",
-                        verdict_engine="legacy",
-                    )
-                ],
-                shadow_routing=shadow_routing_data,
-            )
 
         # 5. Case B: Faces detected -> process face crops
         transform = get_efficientnet_transform()
         predictions: List[FacePrediction] = []
-        self.primary_model.eval()
+        if self.primary_model is not None:
+            self.primary_model.eval()
 
         # Batch usable face crops for EfficientNet-B0
-        usable_arts = [a for a in face_artifacts if a.is_usable and a.crop_pil is not None]
         usable_effnet_outputs: Dict[int, Tuple[Any, Any, Dict[str, float]]] = {}
-        if usable_arts:
+        if usable_arts and self.primary_model is not None:
             effnet_tensors = [transform(a.crop_pil) for a in usable_arts]
             if all(isinstance(t, torch.Tensor) for t in effnet_tensors):
                 effnet_batch = torch.stack(effnet_tensors).to(self.device)
@@ -1392,7 +1433,7 @@ class DeepFakeInferenceEngine:
 
         for art in face_artifacts:
             # Quality and visibility check
-            if not art.is_usable:
+            if not art.is_usable or art.crop_pil is None:
                 logger.info(
                     f"Face ID {art.face_id} failed quality check: {art.quality_reason}"
                 )
@@ -1425,6 +1466,14 @@ class DeepFakeInferenceEngine:
                     "verdicts_match": True,
                     "shadow_mode": bool(self.shadow_mode),
                 }
+                if self.active_engine in ("face_ensemble", "v4"):
+                    predictions.append(FacePrediction(
+                        face_id=art.face_id, label="INCONCLUSIVE", score=None, box=list(art.box),
+                        reason=art.quality_reason, quality_reason=art.quality_reason, face_crop_base64=face_crop_b64,
+                        verdict_engine=self.active_engine, verdict_source=source if ensemble_mode else "face_specialist_agreement",
+                        verdict_reason=art.quality_reason, shadow_routing=face_shadow_routing if self.shadow_mode else None,
+                    ))
+                    continue
                 if self.active_engine == "v3":
                     unusable_available = dict(whole_image_scores)
                     unusable_unavailable = [k for k in self.v3_thresholds.keys() if k not in unusable_available]
@@ -1527,12 +1576,16 @@ class DeepFakeInferenceEngine:
                 "score": round(efficientnet_score, 4),
                 "probabilities": {"FAKE": round(prob_fake, 4), "REAL": round(prob_real, 4)},
                 "raw_logits": raw_logits_dict,
-                "loaded": True,
+                "loaded": art.face_id in usable_effnet_outputs,
                 "preprocessing": "224x224 RGB, ImageNet mean/std normalization",
             }
+            if not efficientnet_result["loaded"]:
+                efficientnet_result = {"loaded": False, "label": "INCONCLUSIVE", "score": None}
+            elif self.active_engine == "v4":
+                efficientnet_result["probabilities"] = {"FAKE": prob_fake, "REAL": prob_real}
 
             # ViT specialist: reuse precomputed whole-image output if uncropped
-            if self.active_engine == "v3" and self.vit_uncropped:
+            if use_full_vit:
                 vit_result = vit_whole_image_result
             else:
                 if self.secondary_model is not None:
@@ -1546,23 +1599,17 @@ class DeepFakeInferenceEngine:
                 else:
                     vit_result = {"label": "INCONCLUSIVE", "score": None, "reason": "secondary_model_unavailable", "loaded": False}
 
-            fusion_result = fuse_model_predictions(
-                efficientnet_result, vit_result, uncertainty_threshold
-            )
-            fusion_result.update({
-                "policy": "both models must meet threshold and agree; score=min(model scores)",
-            })
-            label = fusion_result["label"]
-            score = fusion_result["score"]
-            reason = fusion_result["reason"]
-
             # Community Forensics ViT: reuse precomputed whole-image output if uncropped
-            if self.active_engine == "v3" and self.community_vit_uncropped:
+            if use_full_community:
                 community_vit_result = community_vit_whole_image_result
             else:
                 if self.community_vit_model is not None:
                     try:
-                        community_vit_result = dict(self.community_vit_model.predict(art.crop_pil))
+                        if ensemble_mode:
+                            context = pil_img if len(face_artifacts) == 1 else None
+                            community_vit_result = dict(self.community_vit_model.predict(art.crop_pil, portrait_context=context))
+                        else:
+                            community_vit_result = dict(self.community_vit_model.predict(art.crop_pil))
                         community_vit_result["loaded"] = True
                         community_vit_result["preprocessing"] = "CLIP processor on SCRFD face crop (shortest-edge 440 + center-crop 384)"
                     except Exception as cv_err:
@@ -1621,13 +1668,28 @@ class DeepFakeInferenceEngine:
                 "sbi": sbi_result,
                 "hybrid_srm": hybrid_srm_result,
             }
-            combined_result = compute_combined_result(
-                all_models_dict,
-                threshold=uncertainty_threshold,
-            )
+            crop_authenticity = None
+            portrait_context = None
+            if ensemble_mode:
+                crop_authenticity = community_vit_result.pop("authenticity", None)
+                if crop_authenticity:
+                    crop_authenticity["input_scope"] = "face"
+                all_models_dict["authenticity"] = crop_authenticity
+                portrait_context = community_vit_result.pop("portrait_context", None)
+                all_models_dict["portrait_context"] = portrait_context
+                fusion_result = ensemble_face_result(all_models_dict, self.face_ensemble, uncertainty_threshold)
+                combined_result = fusion_result
+            else:
+                fusion_result = fuse_model_predictions(efficientnet_result, vit_result, uncertainty_threshold)
+                fusion_result["policy"] = "Both primary models must meet the threshold and agree."
+                combined_result = compute_combined_result(all_models_dict, threshold=uncertainty_threshold)
 
             # Evaluate active verdict engine
-            if self.active_engine == "v3":
+            if self.active_engine == "v4":
+                v3_res = None
+                label, score, reason = assess_face(efficientnet_result, hybrid_srm_result, uncertainty_threshold)
+                verdict_source = "face_specialist_agreement"
+            elif self.active_engine == "v3":
                 v3_res = evaluate_verdict_v3(
                     model_predictions=all_models_dict,
                     thresholds=self.v3_thresholds,
@@ -1642,7 +1704,7 @@ class DeepFakeInferenceEngine:
                 label = fusion_result["label"]
                 score = fusion_result["score"]
                 reason = fusion_result["reason"]
-                verdict_source = "two_model_agreement_legacy"
+                verdict_source = source
 
             # Shadow Mode: Evaluate selected specialist consensus without altering production verdict
             routed_models_dict = {
@@ -1690,7 +1752,7 @@ class DeepFakeInferenceEngine:
             gradcam_heatmap_b64 = None
             gradcam_overlay_b64 = None
 
-            if include_gradcam:
+            if include_gradcam and efficientnet_result["loaded"]:
                 try:
                     crop_tensor = transform(art.crop_pil).unsqueeze(0).to(self.device)
                     target_layer = self.primary_model.get_target_layer_for_gradcam()
@@ -1717,6 +1779,12 @@ class DeepFakeInferenceEngine:
                         f"Grad-CAM generation failed for face ID {art.face_id}: {cam_err}"
                     )
 
+            probabilities = efficientnet_result.get("probabilities")
+            diagnostic_scores = v3_res or {}
+            if ensemble_mode:
+                fake = fusion_result["fake_score"]
+                probabilities = {"FAKE": fake, "REAL": 1 - fake} if fake is not None else None
+                diagnostic_scores = fusion_result
             predictions.append(
                 FacePrediction(
                     face_id=art.face_id,
@@ -1724,11 +1792,8 @@ class DeepFakeInferenceEngine:
                     score=score,
                     score_type=SCORE_TYPE_UNSETTLED,
                     box=list(art.box),
-                    probabilities={
-                        "FAKE": round(prob_fake, 4),
-                        "REAL": round(prob_real, 4),
-                    },
-                    raw_logits=raw_logits_dict,
+                    probabilities=probabilities,
+                    raw_logits=None if ensemble_mode else efficientnet_result.get("raw_logits"),
                     reason=reason,
                     face_crop_base64=face_crop_b64,
                     gradcam_heatmap_base64=gradcam_heatmap_b64,
@@ -1736,22 +1801,56 @@ class DeepFakeInferenceEngine:
                     efficientnet=efficientnet_result,
                     vit=vit_result,
                     community_vit=community_vit_result,
+                    authenticity=crop_authenticity,
+                    portrait_context=portrait_context,
                     sbi=sbi_result,
                     hybrid_srm=hybrid_srm_result,
                     fusion=fusion_result,
                     combined_result=combined_result,
-                    shadow_routing=face_shadow_routing,
+                    shadow_routing=face_shadow_routing if self.shadow_mode or self.active_engine in ("v3", "legacy") else None,
                     verdict_source=verdict_source,
                     verdict_engine=self.active_engine,
                     verdict_reason=reason,
-                    available_scores=v3_res["available_scores"] if v3_res else None,
-                    unavailable_models=v3_res["unavailable_models"] if v3_res else None,
+                    available_scores=diagnostic_scores.get("available_scores"),
+                    unavailable_models=diagnostic_scores.get("unavailable_models"),
                     triggering_models=v3_res["triggering_models"] if v3_res else None,
                     triggering_scores=v3_res["triggering_scores"] if v3_res else None,
                     primary_trigger=v3_res["primary_trigger"] if v3_res else None,
-                    thresholds=v3_res["thresholds"] if v3_res else None,
+                    thresholds={"face_ensemble": uncertainty_threshold} if ensemble_mode else diagnostic_scores.get("thresholds"),
                     v3_verdict=v3_res,
                 )
+            )
+
+        if ensemble_mode:
+            final = aggregate_face_ensemble(predictions)
+            return ImageInferenceResult(
+                status="inconclusive" if final.label == "INCONCLUSIVE" else "success",
+                faces_detected=len(face_artifacts), model_name="Face ensemble", checkpoint_path=str(FACE_ENSEMBLE_PATH),
+                execution_device=str(self.device), uncertainty_threshold=uncertainty_threshold,
+                predictions=predictions, image_prediction=final, active_verdict_engine=self.active_engine,
+                verdict_source=source, shadow_routing=final.shadow_routing,
+                message=f"Combined detector scores for {len(usable_arts)} of {len(face_artifacts)} detected face(s).",
+            )
+        if self.active_engine == "v4":
+            final = assess_whole_image(
+                pil_img, predictions, authenticity, vit_whole_image_result,
+                community_vit_whole_image_result, uncertainty_threshold,
+            )
+            shadow = final.shadow_routing
+            if not self.shadow_mode:
+                shadow = None
+            if shadow:
+                shadow = dict(shadow, production_verdict={"label": final.label},
+                              verdicts_match=shadow["shadow_verdict"]["label"] == final.label)
+            final.shadow_routing = shadow
+            return ImageInferenceResult(
+                status="inconclusive" if final.label == "INCONCLUSIVE" else "success",
+                faces_detected=len(face_artifacts), model_name="Community Forensics ViT + face specialists",
+                checkpoint_path=str(IMAGE_HEAD_PATH), execution_device=str(self.device),
+                uncertainty_threshold=uncertainty_threshold, predictions=predictions,
+                image_prediction=final, active_verdict_engine="v4", verdict_source=IMAGE_VERDICT_SOURCE,
+                shadow_routing=shadow,
+                message=f"Evaluated the full image and {len(usable_arts)} usable face(s).",
             )
 
         all_inconclusive = all(p.label == "INCONCLUSIVE" for p in predictions)

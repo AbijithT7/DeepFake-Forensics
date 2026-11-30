@@ -1,8 +1,8 @@
 """
 FastAPI Backend Application for DeepFake Forensics.
 
-Serves the unified, single-model architecture:
-- Model: EfficientNet-B0 (strictly face-only)
+Serves the image classifier and face specialists:
+- Image model: fitted classification head on frozen Community Forensics ViT
 - Face Detector: SCRFD (500M ONNX)
 - Explainability: Standard Grad-CAM
 - Frontend: Single-page UI served at / and /static
@@ -38,10 +38,13 @@ from src.api.schemas import (
 )
 from src.image_detection.inference import (
     DEFAULT_UNCERTAINTY_THRESHOLD,
+    FACE_AGREEMENT_THRESHOLD,
     DeepFakeInferenceEngine,
     ImageTooLargeError,
     InvalidImageError,
 )
+from src.image_detection.community_forensics_vit import IMAGE_HEAD_PATH
+from src.image_detection.face_ensemble import FACE_ENSEMBLE_PATH, SCORE_KEYS
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -122,9 +125,8 @@ app = FastAPI(
     title="DeepFake Forensics API",
     version="1.0.0",
     description=(
-        "Production API for Image-Level DeepFake Authenticity Detection. "
-        "Evaluates faces using SCRFD localization, quality validation, "
-        "and EfficientNet-B0 classification with standard Grad-CAM visual explainability."
+        "Finds human faces and combines detector scores into a single verdict. "
+        "An image without a detected face returns NO_FACE."
     ),
     lifespan=lifespan,
 )
@@ -138,13 +140,21 @@ app.add_middleware(
 )
 
 FRONTEND_DIR = PROJECT_ROOT / "frontend"
+FRONTEND_DIST_DIR = FRONTEND_DIR / "dist"
+_serve_dist = (FRONTEND_DIST_DIR / "index.html").is_file() and (FRONTEND_DIST_DIR / "assets").is_dir()
+
+if _serve_dist:
+    app.mount("/assets", StaticFiles(directory=str(FRONTEND_DIST_DIR / "assets")), name="assets")
 if FRONTEND_DIR.is_dir():
     app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
 
 
 @app.get("/", include_in_schema=False)
 async def serve_frontend():
-    index_path = FRONTEND_DIR / "index.html"
+    if _serve_dist:
+        index_path = FRONTEND_DIST_DIR / "index.html"
+    else:
+        index_path = FRONTEND_DIR / "standalone.html"
     if index_path.is_file():
         return FileResponse(str(index_path))
     return JSONResponse(
@@ -201,6 +211,9 @@ async def health_check(engine: DeepFakeInferenceEngine = Depends(get_engine)):
     return HealthResponseSchema(
         status=overall_status,
         active_verdict_engine=getattr(engine, "active_engine", "v3"),
+        face_ensemble_loaded=engine.face_ensemble is not None,
+        portrait_context_loaded=getattr(engine.community_vit_model, "context_head", None) is not None,
+        authenticity_loaded=getattr(engine.community_vit_model, "image_head", None) is not None,
         all_specialists_loaded=all_loaded,
         primary_model_loaded=is_primary_ready,
         secondary_model_loaded=engine.secondary_model is not None,
@@ -208,7 +221,7 @@ async def health_check(engine: DeepFakeInferenceEngine = Depends(get_engine)):
         sbi_loaded=engine.sbi_model is not None,
         hybrid_srm_loaded=engine.hybrid_srm_model is not None,
         router_loaded=engine.image_type_router is not None,
-        router_mode="shadow" if engine.shadow_mode else "production",
+        router_mode="shadow" if engine.shadow_mode else "disabled",
         routing_policy=getattr(engine, "routing_policy", "safeguard"),
         safeguard_confidence_threshold=getattr(engine, "safeguard_confidence_threshold", 0.85),
         primary_model="EfficientNet-B0",
@@ -229,7 +242,23 @@ async def models_info(engine: DeepFakeInferenceEngine = Depends(get_engine)):
     Returns architecture metadata, checkpoint path, resolution requirements,
     and output classification schema for all active classifiers.
     """
+    image_mode = engine.active_engine == "v4"
+    ensemble_mode = engine.active_engine == "face_ensemble"
     return ModelsInfoResponseSchema(
+        active_verdict_engine=engine.active_engine,
+        decision_rule={"name": "Face ensemble", "method": "logistic_regression",
+                       "inputs": list(SCORE_KEYS), "input_scope": "face", "single_face_portrait_context": True,
+                       "minimum_class_score": DEFAULT_UNCERTAINTY_THRESHOLD} if ensemble_mode else None,
+        authenticity_model=ModelDetailSchema(
+            name="Authenticity classifier", checkpoint=str(FACE_ENSEMBLE_PATH if ensemble_mode else IMAGE_HEAD_PATH),
+            status="loaded" if getattr(engine.community_vit_model, "image_head", None) is not None else "unavailable",
+            input_resolution="384x384", normalization="Community Forensics CLIP preprocessing",
+            classes=["REAL", "FAKE"], score_type="uncalibrated_model_score",
+            description="Scores a detected face crop." if ensemble_mode else "Scores the frame with face context.",
+        ) if ensemble_mode or image_mode else None,
+        specialist_thresholds=({"efficientnet": FACE_AGREEMENT_THRESHOLD, "hybrid_srm": FACE_AGREEMENT_THRESHOLD}
+                               if image_mode else engine.v3_thresholds if engine.active_engine == "v3" else {}),
+        authenticity_thresholds={"minimum_class_score": DEFAULT_UNCERTAINTY_THRESHOLD} if image_mode else None,
         primary_model=ModelDetailSchema(
             name="EfficientNet-B0",
             checkpoint=str(engine.primary_checkpoint),
@@ -289,7 +318,7 @@ async def models_info(engine: DeepFakeInferenceEngine = Depends(get_engine)):
         ),
         router={
             "status": "loaded" if engine.image_type_router is not None else "unavailable",
-            "mode": "shadow" if engine.shadow_mode else "production",
+            "mode": "shadow" if engine.shadow_mode else "disabled",
             "backbone": "DINOv2 (facebook/dinov2-base, frozen 768-d)",
             "classifier": "LogisticRegression (L2, C=10.0)",
             "classes": [
@@ -304,7 +333,7 @@ async def models_info(engine: DeepFakeInferenceEngine = Depends(get_engine)):
             "rejection_threshold": 0.45,
             "routing_strategy": engine.get_specialist_routing_map(),
         },
-        default_model="efficientnet",
+        default_model="face_ensemble" if ensemble_mode else "authenticity" if image_mode else "efficientnet",
         face_detector="SCRFD",
         device=str(engine.device),
         cuda_available=torch.cuda.is_available(),
@@ -344,12 +373,8 @@ async def predict_image_upload(
     """
     Analyzes an uploaded image for deepfake or AI manipulation:
     1. Validates the uploaded file format and decodes image bytes.
-    2. Detects human faces with SCRFD.
-    3. Handles no-face (INCONCLUSIVE) and multiple-face cases independently.
-    4. Crops face regions with contextual margins (20%) and validates quality.
-    5. Normalizes and runs inference using EfficientNet-B0.
-    6. Computes standard Grad-CAM visual explainability.
-    7. Returns structured predictions with uncertainty thresholding.
+    2. Finds human faces and checks their quality. Zero detections return NO_FACE.
+    3. Returns one verdict, per-face diagnostics and optional Grad-CAM overlays.
     """
     # 1. Validate Content-Length header if present
     content_length = request.headers.get("content-length")

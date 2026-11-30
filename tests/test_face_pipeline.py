@@ -18,6 +18,7 @@ Verifies:
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import cv2
@@ -33,7 +34,9 @@ from src.image_detection.inference import DeepFakeInferenceEngine
 class TestFaceOnlyPipeline(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.engine = DeepFakeInferenceEngine(auto_load=True)
+        # This suite covers the v3 face-only quality gate, including its image verdict.
+        with patch.dict("os.environ", {"VERDICT_ENGINE": "v3"}):
+            cls.engine = DeepFakeInferenceEngine(auto_load=True)
         cls.crops_dir = PROJECT_ROOT / "outputs" / "test_crops"
         cls.crops_dir.mkdir(parents=True, exist_ok=True)
 
@@ -154,12 +157,12 @@ class TestFaceOnlyPipeline(unittest.TestCase):
         self.engine.last_received_tensor_shape = None
 
         result = self.engine.predict_image(self.noface_path)
-        self.assertEqual(result.status, "inconclusive")
+        self.assertEqual(result.status, "no_face_detected")
         self.assertEqual(result.faces_detected, 0)
-        self.assertEqual(len(result.predictions), 1)
+        self.assertEqual(result.predictions, [])
 
-        pred = result.predictions[0]
-        self.assertEqual(pred.label, "INCONCLUSIVE")
+        pred = result.final_prediction
+        self.assertEqual(pred.label, "NO_FACE")
         self.assertEqual(pred.reason, "no_face_detected")
         self.assertIsNone(pred.score)
         self.assertEqual(pred.score_type, "uncalibrated_model_score")
@@ -204,10 +207,13 @@ class TestFaceOnlyPipeline(unittest.TestCase):
         occluded_path = self.fixtures_dir / "case7_occluded_face.jpg"
         result = self.engine.predict_image(occluded_path)
 
+        if result.faces_detected == 0:
+            self.assertEqual(result.final_prediction.label, "NO_FACE")
+            return
         self.assertEqual(result.status, "inconclusive")
         pred = result.predictions[0]
         self.assertEqual(pred.label, "INCONCLUSIVE")
-        self.assertIn(pred.reason, ("face_not_usable", "no_face_detected"))
+        self.assertEqual(pred.reason, "face_not_usable")
         self.assertIsNone(pred.score)
 
         if 1 in self.engine.crop_artifacts:

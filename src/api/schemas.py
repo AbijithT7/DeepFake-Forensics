@@ -28,7 +28,7 @@ class ShadowRoutingSchema(BaseModel):
 class FacePredictionSchema(BaseModel):
     """Prediction outcome for an individual detected face."""
     face_id: int = Field(..., description="1-indexed identifier for the detected face (0 for no face)")
-    label: str = Field(..., description="Outcome classification: REAL, FAKE, or INCONCLUSIVE")
+    label: str = Field(..., description="Outcome classification: REAL, FAKE, INCONCLUSIVE, or NO_FACE for the upload")
     score: Optional[float] = Field(None, description="Uncalibrated probability score for the prediction")
     score_type: str = Field("uncalibrated_model_score", description="Explicit note that score is uncalibrated")
     box: Optional[List[int]] = Field(None, description="Bounding box [x, y, width, height] in pixel coordinates")
@@ -43,7 +43,8 @@ class FacePredictionSchema(BaseModel):
     sbi: Optional[Dict] = Field(None, description="SBI EfficientNet-B4 individual prediction and class scores")
     hybrid_srm: Optional[Dict] = Field(None, description="Hybrid SRM (EfficientNet-B4 + Xception) individual prediction and class scores")
     deepguard: Optional[Dict] = Field(None, description="DeepGuard face manipulation detector scores")
-    authenticity: Optional[Dict] = Field(None, description="Trained DINOv2 whole-image binary classifier")
+    authenticity: Optional[Dict] = Field(None, description="Fitted authenticity classifier on Community Forensics ViT features")
+    portrait_context: Optional[Dict] = Field(None, description="Contextual portrait score used by the face ensemble")
     prediction_scope: str = Field("face", description="Image or face assessment")
     quality_reason: Optional[str] = Field(None, description="Face quality rejection, independent of the image verdict")
     verdict_details: Optional[Dict] = Field(None, description="Decision rule, applied thresholds and diagnostic signals")
@@ -81,18 +82,18 @@ class FacePredictionSchema(BaseModel):
 
 class PredictionResponseSchema(BaseModel):
     """Structured response for /predict/image endpoint."""
-    status: str = Field(..., description="Status of the analysis ('success' or 'inconclusive')")
+    status: str = Field(..., description="Analysis status: success, inconclusive, or no_face_detected")
     faces_detected: int = Field(..., description="Total count of human faces detected")
     model_name: str = Field(..., description="Name of the model utilized for inference")
     execution_device: str = Field(..., description="Active compute device (e.g., cpu, cuda)")
     uncertainty_threshold: float = Field(..., description="Threshold applied to determine conclusive labels")
     message: Optional[str] = Field(None, description="Informational message regarding the inference outcome")
-    final_prediction: FacePredictionSchema = Field(..., description="Image verdict from available image and face specialists")
+    final_prediction: FacePredictionSchema = Field(..., description="One combined verdict for the upload")
     predictions: List[FacePredictionSchema] = Field(..., description="Individual per-face prediction objects")
     shadow_routing: Optional[ShadowRoutingSchema] = Field(None, description="Shadow-mode specialist routing diagnostics")
-    verdict_source: Optional[str] = Field("specialist_any_fake_v3", description="Active verdict engine source identifier")
-    active_verdict_engine: Optional[str] = Field("v3", description="Active verdict engine identifier")
-    verdict: Optional[str] = Field(None, description="Final image verdict: REAL, FAKE or INCONCLUSIVE")
+    verdict_source: Optional[str] = Field(None, description="Active verdict engine source identifier")
+    active_verdict_engine: Optional[str] = Field("face_ensemble", description="Active verdict engine identifier")
+    verdict: Optional[str] = Field(None, description="Final image verdict: REAL, FAKE, INCONCLUSIVE or NO_FACE")
     verdict_reason: Optional[str] = Field(None, description="Detailed reason for final verdict")
     available_scores: Optional[Dict[str, float]] = Field(None, description="All available specialist detector scores")
     unavailable_models: Optional[List[str]] = Field(None, description="Unavailable specialist detector names")
@@ -126,8 +127,10 @@ class HealthResponseSchema(BaseModel):
     """Health check response schema."""
     deepguard_loaded: bool = Field(False, description="DeepGuard checkpoint availability")
     authenticity_loaded: bool = Field(False, description="Trained authenticity classifier availability")
+    face_ensemble_loaded: bool = Field(False, description="Fitted face ensemble weights available")
+    portrait_context_loaded: bool = Field(False, description="Fitted portrait context classifier available")
     all_specialists_loaded: bool = Field(False, description="Whether every configured specialist loaded")
-    active_verdict_engine: str = Field("v3", description="Active verdict engine ID ('v3' or 'legacy')")
+    active_verdict_engine: str = Field("face_ensemble", description="Active verdict engine ID")
     status: str = Field(..., description="Overall backend health status ('healthy' or 'degraded')")
     primary_model_loaded: bool = Field(..., description="Whether the primary EfficientNet-B0 model is loaded")
     secondary_model_loaded: bool = Field(..., description="Whether the ViT secondary model is loaded")
@@ -162,7 +165,7 @@ class ModelsInfoResponseSchema(BaseModel):
     authenticity_model: Optional[ModelDetailSchema] = None
     authenticity_thresholds: Optional[Dict[str, float]] = None
     decision_rule: Optional[Dict] = None
-    active_verdict_engine: str = "v3"
+    active_verdict_engine: str = "face_ensemble"
     specialist_thresholds: Dict[str, float] = Field(default_factory=dict)
     primary_model: ModelDetailSchema
     secondary_model: Optional[ModelDetailSchema] = Field(None, description="Secondary ViT model details")

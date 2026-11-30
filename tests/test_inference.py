@@ -62,7 +62,11 @@ class TestInferenceEngine(unittest.TestCase):
         else:
             self.assertEqual(result.status, "success")
         self.assertGreaterEqual(result.faces_detected, 1)
-        self.assertEqual(result.model_name, "EfficientNet-B0")
+        if self.engine.active_engine in ("v4", "face_ensemble"):
+            self.assertEqual(result.final_prediction.label, "REAL")
+            self.assertEqual(result.final_prediction.prediction_scope, "image")
+        else:
+            self.assertEqual(result.model_name, "EfficientNet-B0")
 
         pred = result.predictions[0]
         self.assertEqual(pred.face_id, 1)
@@ -88,18 +92,25 @@ class TestInferenceEngine(unittest.TestCase):
         self.assertTrue(self.fake_image_path.is_file())
         result = self.engine.predict_image(self.fake_image_path, model_name="efficientnet")
 
-        if self.engine.active_engine == "v3":
+        if self.engine.active_engine != "legacy":
             self.assertEqual(result.status, "success")
         else:
             self.assertEqual(result.status, "inconclusive")
         self.assertGreaterEqual(result.faces_detected, 1)
         pred = result.predictions[0]
-        if self.engine.active_engine == "v3":
+        if self.engine.active_engine == "face_ensemble":
+            self.assertEqual(result.final_prediction.label, "FAKE")
+            self.assertEqual(pred.reason, "combined_face_score")
+        elif self.engine.active_engine == "v4":
+            self.assertEqual(result.final_prediction.label, "FAKE")
+            self.assertEqual(pred.reason, "face_specialists_agree_fake")
+        elif self.engine.active_engine == "v3":
             self.assertEqual(pred.label, "FAKE")
             self.assertEqual(pred.verdict_reason, "specialist_threshold_exceeded")
         else:
             self.assertEqual(pred.label, "INCONCLUSIVE")
-        self.assertEqual(pred.fusion["reason"], "model_disagreement")
+        if self.engine.active_engine != "face_ensemble":
+            self.assertEqual(pred.fusion["reason"], "model_disagreement")
         self.assertEqual(pred.score_type, "uncalibrated_model_score")
         self.assertIsNotNone(pred.hybrid_srm)
         self.assertEqual(pred.hybrid_srm["label"], "FAKE")
@@ -110,16 +121,15 @@ class TestInferenceEngine(unittest.TestCase):
         self.assertTrue(self.noface_image_path.is_file())
         result = self.engine.predict_image(self.noface_image_path, model_name="efficientnet")
 
-        self.assertEqual(result.status, "inconclusive")
         self.assertEqual(result.faces_detected, 0)
-        self.assertIn("No human faces detected", result.message)
 
-        self.assertEqual(len(result.predictions), 1)
-        pred = result.predictions[0]
-        self.assertEqual(pred.label, "INCONCLUSIVE")
-        self.assertEqual(pred.reason, "no_face_detected")
-        self.assertIsNone(pred.score)
-        self.assertIsNone(pred.box)
+        self.assertEqual(result.predictions, [])
+        self.assertEqual(result.status, "no_face_detected")
+        self.assertEqual(result.message, "Face cannot be found.")
+        final = result.final_prediction
+        self.assertEqual(final.label, "NO_FACE")
+        self.assertIsNone(final.score)
+        self.assertIsNone(final.box)
 
     def test_05_multiple_faces_image(self):
         """Verify images with multiple faces analyze each face separately."""
@@ -173,7 +183,6 @@ class TestInferenceEngine(unittest.TestCase):
     def test_08_face_crop_tensor_shape_guarantee(self):
         """Verify EfficientNet receives ONLY the cropped 224x224 face tensor, never full scene."""
         result = self.engine.predict_image(self.real_image_path)
-        self.assertEqual(result.model_name, "EfficientNet-B0")
         self.assertEqual(self.engine.last_received_tensor_shape, (1, 3, 224, 224))
         self.assertGreaterEqual(result.faces_detected, 1)
         pred = result.predictions[0]
@@ -203,6 +212,11 @@ class TestInferenceEngine(unittest.TestCase):
         pred = result.predictions[0]
         self.assertIsNotNone(pred.hybrid_srm)
         self.assertTrue(pred.hybrid_srm["loaded"])
+        if self.engine.active_engine == "face_ensemble":
+            self.assertIn("hybrid_srm", pred.available_scores)
+            self.assertEqual(pred.combined_result["score"], pred.score)
+            self.assertEqual(pred.combined_result["label"], result.final_prediction.label)
+            return
         self.assertIn("qualifying_votes", pred.combined_result)
         self.assertIn("hybrid_srm", pred.combined_result["qualifying_votes"])
         self.assertEqual(pred.combined_result["qualifying_votes"]["hybrid_srm"], "REAL")

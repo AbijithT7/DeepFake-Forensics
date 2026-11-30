@@ -26,6 +26,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 from pathlib import Path
 import numpy as np
+import torch
 from PIL import Image
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -105,6 +106,7 @@ class TestShadowModeIsolationAndExecution(unittest.TestCase):
         self.engine.primary_model = MagicMock()
         self.engine.primary_checkpoint = Path("mock_checkpoint.pth")
         self.engine.shadow_mode = True
+        self.engine.primary_model.return_value = torch.tensor([[-2., 2.]])
 
     def test_shadow_routing_data_attached_and_isolated_when_disagreeing(self):
         """
@@ -113,6 +115,8 @@ class TestShadowModeIsolationAndExecution(unittest.TestCase):
         - Shadow routing records the divergence in verdicts_match=False.
         - shadow_mode flag is True.
         """
+        # The disagreement fixture supplies the v3 specialist scores.
+        self.engine.active_engine = "v3"
         # Mock router returning DIFFUSION
         mock_router = MagicMock()
         mock_router.route_image.return_value = RouterPrediction(
@@ -215,11 +219,11 @@ class TestShadowModeIsolationAndExecution(unittest.TestCase):
 
         test_img = Image.new("RGB", (256, 256), color=(128, 128, 128))
         test_bgr = np.zeros((256, 256, 3), dtype=np.uint8)
+        face = FaceCropArtifact(1, (0, 0, 256, 256), test_bgr, test_img, (0, 0, 256, 256), 0.99, True)
 
         with patch.object(self.engine, "validate_and_read_image", return_value=(test_bgr, test_img)), \
-             patch.object(self.engine, "detect_and_crop_faces", return_value=[]):
-            # No face detected
-            result = self.engine.predict_image(image_input=b"noface")
+             patch.object(self.engine, "detect_and_crop_faces", return_value=[face]):
+            result = self.engine.predict_image(image_input=b"mock")
             shadow = result.shadow_routing
             self.assertIsNotNone(shadow)
             self.assertEqual(shadow["image_type"], "UNKNOWN")
@@ -239,10 +243,11 @@ class TestShadowModeIsolationAndExecution(unittest.TestCase):
 
         test_img = Image.new("RGB", (256, 256), color=(128, 128, 128))
         test_bgr = np.zeros((256, 256, 3), dtype=np.uint8)
+        face = FaceCropArtifact(1, (0, 0, 256, 256), test_bgr, test_img, (0, 0, 256, 256), 0.99, True)
 
         with patch.object(self.engine, "validate_and_read_image", return_value=(test_bgr, test_img)), \
-             patch.object(self.engine, "detect_and_crop_faces", return_value=[]):
-            result = self.engine.predict_image(image_input=b"noface")
+             patch.object(self.engine, "detect_and_crop_faces", return_value=[face]):
+            result = self.engine.predict_image(image_input=b"mock")
             shadow = result.shadow_routing
             self.assertIsNotNone(shadow)
             self.assertEqual(shadow["image_type"], "UNKNOWN")

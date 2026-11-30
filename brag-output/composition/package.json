@@ -1,0 +1,10 @@
+{
+  "name": "deeptrace-brag",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "npx --yes hyperframes@0.10.2 preview",
+    "check": "npx --yes hyperframes@0.10.2 check",
+    "render": "npx --yes hyperframes@0.10.2 render --output ../brag.mp4"
+  }
+}

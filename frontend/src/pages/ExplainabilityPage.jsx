@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Download, Expand, ZoomIn, ZoomOut, RotateCcw, ImageOff, ArrowRight } from 'lucide-react';
 import { useAnalysis } from '../context/AnalysisContext';
 import { Dialog, EmptyState, FacePicker, Notice, ResultNav } from '../components/Shared';
-import { downloadFile, verdictName } from '../services/format';
+import { downloadFile, reportVerdict, verdictName } from '../services/format';
 
 export function ExplainabilityPage() {
   const { analysisResult: result, selectedFace: face, navigateTo } = useAnalysis();
@@ -10,6 +10,7 @@ export function ExplainabilityPage() {
   const [zoom, setZoom] = useState(1);
   const [expanded, setExpanded] = useState(null);
   if (!result) return <EmptyState />;
+  if (reportVerdict(result) === 'NO_FACE') return <EmptyState title="Face cannot be found">Upload an image with a visible human face.</EmptyState>;
   const original = face?.face_crop_base64;
   const heatmap = face?.gradcam_heatmap_base64;
   const overlay = face?.gradcam_overlay_base64;

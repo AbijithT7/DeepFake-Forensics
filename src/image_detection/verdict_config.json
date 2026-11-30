@@ -1,6 +1,5 @@
 {
-  "active_engine": "v3",
-  "allow_real": false,
+  "active_engine": "face_ensemble",
   "preprocessing": {
     "vit_uncropped": true,
     "community_vit_uncropped": true,

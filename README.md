@@ -1,4 +1,4 @@
-# DeepFake Forensics: Intelligent Multi-Specialist Facial Authenticity Platform
+# DeepFake Forensics
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.100+-green.svg)](https://fastapi.tiangolo.com)
@@ -6,7 +6,7 @@
 [![Git LFS](https://img.shields.io/badge/Git-LFS-orange.svg)](https://git-lfs.github.com/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-A unified deepfake forensic inspection platform combining **SCRFD deep face localization**, a **DINOv2 image-type router in shadow mode**, **five specialized deepfake detectors**, the **Verdict Engine v3 (Specialist-Any-FAKE)** decision rule, and **EfficientNet Grad-CAM visual explainability**.
+DeepFake Forensics checks visible human faces for AI generation or manipulation. The default face ensemble returns one result per upload. If it cannot locate a face, it responds with “Face cannot be found.”
 
 ---
 
@@ -31,8 +31,8 @@ A unified deepfake forensic inspection platform combining **SCRFD deep face loca
 Modern face manipulation tools span vastly different paradigms—from GAN-generated faces (StyleGAN) and diffusion synthesis (Stable Diffusion, Midjourney) to blended face swaps (DeepFaceLab, SimSwap) and generative inpainting. Generalist models that attempt to detect all manipulations simultaneously frequently suffer from cross-manipulation blind spots and calibration degradation.
 
 **DeepFake Forensics** solves this through a modular, multi-specialist approach:
-- **Face-First Forensics**: Eliminates background bias and spurious scene correlations by isolating facial regions via SCRFD with controlled contextual margins.
-- **Pre-Classification Quality Gating**: Detects small faces (<40px), boundary truncation, severe blur (Laplacian variance), and illumination/occlusion issues, returning structured `INCONCLUSIVE` states rather than guessing.
+- **Face detection.** SCRFD locates human faces before any authenticity classifier runs.
+- **Face quality checks.** Small, blurry, heavily truncated or obscured faces receive an inconclusive assessment.
 - **Five Diverse Specialists**: Combines complementary convolutional, transformer, noise-residual, and boundary-blending detectors.
 - **DINOv2 Router in Shadow Mode**: Predicts manipulation typology (`STYLEGAN_GAN`, `DIFFUSION`, `FACE_SWAP`, `INPAINTING`, `REAL`, `OTHER_SYNTHETIC`) and evaluates intelligent routing safely in shadow mode without altering production verdicts.
 - **Safeguard Routing Policy**: Applies confidence gating ($\tau = 0.85$) and routes authentic images to a multi-model safeguard group to protect genuine portraits against misclassification.
@@ -41,7 +41,17 @@ Modern face manipulation tools span vastly different paradigms—from GAN-genera
 
 ## 2. Forensic Architecture & Workflow
 
-DeepFake Forensics supports modular verdict engines configured via `src/image_detection/verdict_config.json` (or the `VERDICT_ENGINE` environment variable):
+Set the verdict engine in `src/image_detection/verdict_config.json` or with the `VERDICT_ENGINE` environment variable.
+
+### Default face ensemble (`face_ensemble`)
+
+A fitted logistic regression combines seven scores from five detector backbones. Each face has its own crop. A contextual classifier can also use the surrounding photograph when exactly one face is detected. In group photos its context is restricted to the individual crop. Strong agreement from the two StyleGAN specialists refines the StyleGAN component of the fitted classifiers. The two fitted classification heads and the combiner ship together in `models/face_ensemble.npz`.
+
+The minimum winning score defaults to 0.60. An uncertain score or a missing required input yields `INCONCLUSIVE`. In a group photo, one flagged face yields `FAKE`, and every detected face must pass to yield `REAL`. Zero detected faces yield `NO_FACE` with an empty predictions list and a null score. The dashboard shows the overall result. Per-face measurements are available in Diagnostics. See the [training and evaluation notes](datasets/image_classifier/README.md).
+
+### Earlier image classifier (`v4`)
+
+After face and quality checks, this mode uses image context and agreement between two face specialists. The published v4 results were measured before the face requirement was added.
 
 ### Earlier Verdict Engine v3 (`specialist_any_fake_v3`)
 - **Specialist-Any-FAKE Decision Rule**: Evaluates all five specialist detectors against strict per-model thresholds calibrated for $\le 1\%$ False Positive Rate on authentic training images:
@@ -61,6 +71,8 @@ DeepFake Forensics supports modular verdict engines configured via `src/image_de
 ### Shadow-Mode DINOv2 Router
 - Frozen DINOv2 (`facebook/dinov2-base`) 768-d CLS token embeddings classify manipulation typology into 7 classes.
 - Evaluates safeguard routing policies in passive telemetry mode without any influence on production verdicts.
+
+The earlier v3 evaluation path is shown below.
 
 ```text
 Uploaded Image / Frame
@@ -132,13 +144,15 @@ The **Safeguard Routing Policy** solves this:
 4. **Fallback**: `UNKNOWN` $\rightarrow$ Run all five detectors.
 
 ### Shadow Mode
-Shadow mode is enabled by default (`shadow_mode=True`). The DINOv2 router and safeguard policy run alongside the production pipeline, recording hypothetical decisions, telemetry, and compute metrics into `shadow_routing` without altering the final production verdict.
+Set `ENABLE_SHADOW_ROUTER=1` to record the DINOv2 router's hypothetical decisions and compute metrics in `shadow_routing`.
 
 ---
 
 ## 5. Evaluation Benchmarks & Empirical Findings
 
-Evaluated on the preserved **frozen 250-image out-of-distribution benchmark** (50 samples $\times$ 5 manipulation categories: Real, StyleGAN, Diffusion Text2Img, FaceSwap, and Inpainting):
+The earlier whole-image v4 engine correctly classified 823 of 875 held-out images (94.1%), counting inconclusive results as misses. On the 637 genuine photographs and fully generated images it got 616 right (96.7%). Matched face swaps and JPEG recompression were harder. [Results and per-image predictions](datasets/image_classifier/README.md)
+
+The following tables describe the earlier routing experiments on the frozen 250-image benchmark.
 
 ### Out-of-Distribution Forensic Evaluation ($N=250$)
 Evaluated on the frozen 250-image benchmark (50 samples each across Real, StyleGAN, Diffusion, FaceSwap, and Inpainting):
@@ -323,10 +337,10 @@ The application automatically serves:
 
 ### Running the Test Suite
 
-Execute the unit and regression tests for Verdict Engine v3:
+Run the unit and integration tests from the repository root.
 
 ```bash
-python -m unittest tests/test_verdict_v3.py
+python -m unittest discover -s tests
 ```
 
 ---
@@ -334,11 +348,14 @@ python -m unittest tests/test_verdict_v3.py
 ## 10. REST API Documentation
 
 ### 1. `POST /predict/image`
-Analyzes an uploaded image, localizes faces with SCRFD, validates facial quality, evaluates the 5-specialist ensemble under Verdict Engine v3, and outputs structured predictions and shadow routing telemetry.
+Analyzes the uploaded image, checks usable faces, and returns an image verdict, per-face evidence and optional Grad-CAM overlays.
 
 **Parameters (multipart/form-data)**:
 - `file`: Image file (`image/jpeg`, `image/png`, `image/webp`, `image/bmp`).
-- `include_gradcam` (optional, bool, default: `true`): Include base64-encoded Grad-CAM overlay.
+- `include_gradcam` (optional query parameter, default `false`) requests a base64-encoded face Grad-CAM overlay.
+- `uncertainty_threshold` (optional query parameter, default `0.60`) sets the minimum winning class score.
+
+Read `verdict` for the combined outcome and `message` for the no-face message. A successful request with zero faces returns HTTP 200, `status: "no_face_detected"`, `verdict: "NO_FACE"`, `predictions: []` and `final_prediction.score: null`. Per-face detector inputs are in `predictions[].available_scores`. The health endpoint reports `active_verdict_engine` and `face_ensemble_loaded`.
 
 **Example Response (Verdict Engine v3)**:
 ```json
@@ -425,7 +442,7 @@ Returns architectural metadata, checkpoint sources, input preprocessing, and det
 
 > **Core Limitation Note:** Detection performance remains limited on newer and previously unseen generative models. An INCONCLUSIVE result does not establish authenticity.
 
-1. **Facial Boundary Focus**: Detectors evaluate isolated face crops or facial context. Whole-body deepfakes or full-scene background manipulations without a visible face are flagged as `INCONCLUSIVE` (`no_usable_face`).
+1. **Localized edits.** A small edit can be missed even when a clear face or a photograph fills the frame. See the matched original and face-swap results in the [evaluation](datasets/image_classifier/README.md).
 2. **Adversarial & Re-compression Robustness**: High-frequency noise residuals (Hybrid SRM) and delicate blending boundaries (SBI) can be attenuated by multiple rounds of lossy social media JPEG/WebP compression.
 3. **Decision Support Only**: This platform is designed as an assistive tool for investigative and forensic workflows. Forensic verdicts should always be considered alongside provenance metadata, forensic event logs, and human expert verification. Under Verdict Engine v3, portraits that exhibit no manipulation signals are categorized as `INCONCLUSIVE` rather than authenticated as definitively genuine.
 

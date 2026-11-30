@@ -83,11 +83,10 @@ def download_community_vit() -> None:
     cache_dir = PROJECT_ROOT / "models" / "community_forensics"
     cache_dir.mkdir(parents=True, exist_ok=True)
 
-    from transformers import AutoImageProcessor, ViTForImageClassification
-    repo_id = "buildborderless/CommunityForensics-DeepfakeDet-ViT"
-    AutoImageProcessor.from_pretrained(repo_id, cache_dir=str(cache_dir))
-    model = ViTForImageClassification.from_pretrained(repo_id, cache_dir=str(cache_dir))
-    logger.info(f"Community Forensics ViT ready (num_labels={model.config.num_labels})")
+    from src.image_detection.community_forensics_vit import CommunityForensicsViTDetector
+    detector = CommunityForensicsViTDetector(device="cpu", cache_dir=cache_dir)
+    detector.load_image_head()
+    logger.info("Community Forensics ViT and whole-image classifier ready")
 
 
 def download_hybrid_srm() -> Path:

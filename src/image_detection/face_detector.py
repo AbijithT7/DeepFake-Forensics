@@ -16,6 +16,7 @@ Implements:
 from __future__ import annotations
 
 import logging
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -52,6 +53,7 @@ class SCRFDFaceDetector:
         self.nms_threshold = nms_threshold
         self.input_size = input_size
         self.net: Optional[cv2.dnn.Net] = None
+        self._forward_lock = threading.Lock()
         self.strides = [8, 16, 32]
         self.num_anchors = 2
         self.anchors_cache: Dict[int, np.ndarray] = {}
@@ -111,7 +113,7 @@ class SCRFDFaceDetector:
 
         # Aspect-ratio preserving resize and padding
         scale = min(in_w / float(w0), in_h / float(h0))
-        new_w, new_h = int(w0 * scale), int(h0 * scale)
+        new_w, new_h = max(1, int(w0 * scale)), max(1, int(h0 * scale))
         resized = cv2.resize(image_bgr, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
 
         padded = np.zeros((in_h, in_w, 3), dtype=np.uint8)
@@ -125,9 +127,11 @@ class SCRFDFaceDetector:
             mean=(127.5, 127.5, 127.5),
             swapRB=True,
         )
-        self.net.setInput(blob)
-        out_names = self.net.getUnconnectedOutLayersNames()
-        outputs = dict(zip(out_names, self.net.forward(out_names)))
+        # The OpenCV net holds the current input between setInput and forward.
+        with self._forward_lock:
+            self.net.setInput(blob)
+            out_names = self.net.getUnconnectedOutLayersNames()
+            outputs = dict(zip(out_names, self.net.forward(out_names)))
 
         boxes: List[List[int]] = []
         scores: List[float] = []

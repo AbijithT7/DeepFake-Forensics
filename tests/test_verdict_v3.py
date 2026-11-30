@@ -91,28 +91,19 @@ class TestVerdictEngineV3(unittest.TestCase):
         self.assertEqual(len(res["triggering_models"]), 0)
         self.assertIsNone(res["primary_trigger"])
 
-    def test_03_no_usable_face_produces_inconclusive(self):
-        """3. No usable face produces INCONCLUSIVE with reason 'no_usable_face'."""
+    def test_03_no_detection_returns_no_face(self):
+        """The face gate takes precedence over the v3 decision rule."""
         engine = DeepFakeInferenceEngine(auto_load=False, load_router=False)
         engine.active_engine = "v3"
         engine.allow_real = False
         engine.primary_model = MagicMock()
         engine.primary_checkpoint = Path("mock.pth")
 
-        # Mock face detector returning zero faces
-        mock_detector = MagicMock()
-        mock_detector.detect_faces.return_value = []
-        engine.face_detector = mock_detector
-
-        # Create dummy image
-        import numpy as np
-        import cv2
-        dummy_img = np.zeros((100, 100, 3), dtype=np.uint8)
-        _, buf = cv2.imencode(".jpg", dummy_img)
-
-        result = engine.predict_image(buf.tobytes())
-        self.assertEqual(result.final_prediction.label, "INCONCLUSIVE")
-        self.assertEqual(result.final_prediction.reason, "no_usable_face")
+        engine.detect_and_crop_faces = MagicMock(return_value=[])
+        from PIL import Image
+        result = engine.predict_image(Image.new("RGB", (100, 100)))
+        self.assertEqual(result.final_prediction.label, "NO_FACE")
+        self.assertEqual(result.final_prediction.reason, "no_face_detected")
         self.assertEqual(result.verdict_source, "specialist_any_fake_v3")
 
     def test_04_all_models_unavailable_produces_inconclusive(self):
@@ -354,22 +345,17 @@ class TestVerdictEngineV3(unittest.TestCase):
         engine.primary_model = MagicMock()
         engine.primary_checkpoint = Path("mock.pth")
 
-        # Mock detector returning face that fails quality (e.g. face_too_small)
-        mock_detector = MagicMock()
-        mock_detector.detect_faces.return_value = []
-        engine.detector = mock_detector
-
+        from PIL import Image
         import numpy as np
-        import cv2
-        dummy_img = np.zeros((100, 100, 3), dtype=np.uint8)
-        _, buf = cv2.imencode(".jpg", dummy_img)
-
-        result = engine.predict_image(buf.tobytes())
-        self.assertEqual(len(result.predictions), 1)
-        pred = result.predictions[0]
-        self.assertEqual(pred.label, "INCONCLUSIVE")
-        self.assertEqual(pred.reason, "no_face_detected")
-        self.assertEqual(pred.verdict_reason, "no_usable_face")
+        from src.image_detection.inference import FaceCropArtifact
+        crop = Image.new("RGB", (20, 20))
+        art = FaceCropArtifact(1, (0, 0, 20, 20), np.asarray(crop), crop, (0, 0, 20, 20),
+                               0.99, False, "face_too_small")
+        engine.detect_and_crop_faces = MagicMock(return_value=[art])
+        result = engine.predict_image(crop)
+        self.assertEqual(result.faces_detected, 1)
+        self.assertEqual(result.predictions[0].reason, "face_too_small")
+        self.assertEqual(result.final_prediction.label, "INCONCLUSIVE")
         self.assertEqual(result.final_prediction.reason, "no_usable_face")
 
     def test_inconclusive_verdict_score_is_none_without_comparison_crash(self):

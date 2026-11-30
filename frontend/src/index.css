@@ -263,6 +263,8 @@ input[type='checkbox'] { accent-color: var(--accent-text); width: 18px; height: 
 .verdict-fake { color: var(--danger); }
 .verdict-real { color: var(--success); }
 .verdict-inconclusive { color: var(--warning); }
+.verdict-no_face { color: var(--muted); }
+.verdict-large.verdict-no_face { font-size: clamp(2rem, 4vw, 3.5rem); }
 .verdict-content > p { max-width: 540px; }
 .verdict-metrics { display: flex; gap: clamp(24px, 4vw, 64px); flex-wrap: wrap; margin-top: 28px; }
 .verdict-metrics span { display: block; font-size: var(--small); color: var(--muted); margin-bottom: 4px; }

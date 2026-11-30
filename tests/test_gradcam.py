@@ -181,7 +181,15 @@ class TestGradCAMModule(unittest.TestCase):
 
         # Test Fake face
         res_fake = pipeline.run_image(self.fake_img_path, save_artifacts=False)
-        if pipeline.engine.active_engine == "v3":
+        if pipeline.engine.active_engine == "face_ensemble":
+            self.assertEqual(res_fake.final_prediction.label, "FAKE")
+            self.assertEqual(res_fake.predictions[0].reason, "combined_face_score")
+            self.assertIsNotNone(res_fake.predictions[0].gradcam_overlay_base64)
+        elif pipeline.engine.active_engine == "v4":
+            self.assertEqual(res_fake.final_prediction.label, "FAKE")
+            self.assertEqual(res_fake.predictions[0].reason, "face_specialists_agree_fake")
+            self.assertIsNotNone(res_fake.predictions[0].gradcam_overlay_base64)
+        elif pipeline.engine.active_engine == "v3":
             self.assertEqual(res_fake.status, "success")
             self.assertEqual(res_fake.predictions[0].label, "FAKE")
             self.assertEqual(res_fake.predictions[0].verdict_reason, "specialist_threshold_exceeded")

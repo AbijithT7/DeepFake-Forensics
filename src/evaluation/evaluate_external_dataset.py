@@ -1,6 +1,6 @@
-"""Evaluate the production face pipeline on an external ``real/`` / ``fake/`` dataset.
+"""Evaluate the active image classifier on a labeled directory or test CSV.
 
-Evaluates the real production verdict (Verdict Engine v3), stores each model's
+Evaluates the production image verdict, stores each model's
 scores in separate columns, and never labels the ensemble as EfficientNet.
 
 Reports:
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 from collections import defaultdict
 from pathlib import Path
@@ -30,11 +31,29 @@ from src.image_detection.inference import (
 )
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
-SPECIALIST_KEYS = ["efficientnet", "vit", "community_vit", "sbi", "hybrid_srm"]
+SPECIALIST_KEYS = ["authenticity", "efficientnet", "vit", "community_vit", "sbi", "hybrid_srm"]
 
 
 def iter_dataset(dataset_dir: Path) -> Iterable[Dict[str, str]]:
-    """Yield images from ``real/`` and ``fake[/generation-type]/`` folders."""
+    """Read test rows in a manifest or images in real/ and fake/ folders."""
+    if dataset_dir.is_file():
+        with dataset_dir.open(newline="", encoding="utf-8-sig") as stream:
+            reader = csv.DictReader(stream)
+            if not {"path", "label"}.issubset(reader.fieldnames or []):
+                raise ValueError("A test manifest must include path and label columns.")
+            for row in reader:
+                if row.get("split", "test") != "test":
+                    continue
+                path = (dataset_dir.parent / row["path"]).resolve()
+                label = row["label"]
+                if label not in {"REAL", "FAKE"}:
+                    raise ValueError(f"Unknown test label {label!r} for {path}")
+                if row.get("sha256") and hashlib.sha256(path.read_bytes()).hexdigest() != row["sha256"]:
+                    raise ValueError(f"Test image checksum mismatch for {path}")
+                yield {"path": str(path), "manifest_path": row["path"],
+                       "actual_label": label, "subset": row.get("subset", ""),
+                       "category": "real" if label == "REAL" else row.get("source") or "fake"}
+        return
     for label, root_name in (("REAL", "real"), ("FAKE", "fake")):
         root = dataset_dir / root_name
         if not root.is_dir():
@@ -72,6 +91,7 @@ def compute_production_metrics(records: List[Dict[str, Any]], prediction_key: st
     fakes = [r for r in records if r["actual_label"] == "FAKE"]
     reals = [r for r in records if r["actual_label"] == "REAL"]
     inconclusive = [r for r in records if r[prediction_key] == "INCONCLUSIVE"]
+    no_face = [r for r in records if r[prediction_key] == "NO_FACE"]
     conclusive = [r for r in records if r[prediction_key] in {"REAL", "FAKE"}]
 
     n_fakes = len(fakes)
@@ -80,8 +100,9 @@ def compute_production_metrics(records: List[Dict[str, Any]], prediction_key: st
     n_conclusive = len(conclusive)
 
     # 1. Abstention rate
-    abstention_rate = round(100 * n_inconclusive / total, 2) if total else 0.0
-    abstention_binary = [1 if r[prediction_key] == "INCONCLUSIVE" else 0 for r in records]
+    abstentions = {"INCONCLUSIVE", "NO_FACE"}
+    abstention_rate = round(100 * (n_inconclusive + len(no_face)) / total, 2) if total else 0.0
+    abstention_binary = [int(r[prediction_key] in abstentions) for r in records]
     abstention_ci = bootstrap_ci(abstention_binary)
 
     # 2. Fake recall over ALL fake images (abstentions count as misses)
@@ -107,10 +128,12 @@ def compute_production_metrics(records: List[Dict[str, Any]], prediction_key: st
 
     return {
         "total_images": total,
+        "strict_accuracy_percent": round(100 * (tp + tn) / total, 2) if total else 0.0,
         "fakes_total": n_fakes,
         "reals_total": n_reals,
         "conclusive_count": n_conclusive,
         "inconclusive_count": n_inconclusive,
+        "no_face_count": len(no_face),
         "abstention_rate_percent": abstention_rate,
         "abstention_ci_95": list(abstention_ci),
         "fake_recall_all_fakes_percent": fake_recall,
@@ -121,13 +144,13 @@ def compute_production_metrics(records: List[Dict[str, Any]], prediction_key: st
         "conclusive_accuracy_ci_95": list(conclusive_acc_ci),
         "real_recall_percent": real_recall,
         "confusion_matrix": {
-            "labels": ["REAL", "FAKE", "INCONCLUSIVE"],
+            "labels": ["REAL", "FAKE", "INCONCLUSIVE", "NO_FACE"],
             "tp_fakes_detected": tp,
             "fn_fakes_as_real": sum(1 for r in fakes if r[prediction_key] == "REAL"),
-            "fakes_abstentions": sum(1 for r in fakes if r[prediction_key] == "INCONCLUSIVE"),
+            "fakes_abstentions": sum(1 for r in fakes if r[prediction_key] in abstentions),
             "tn_reals_authenticated": tn,
             "fp_reals_as_fake": fp,
-            "reals_abstentions": sum(1 for r in reals if r[prediction_key] == "INCONCLUSIVE"),
+            "reals_abstentions": sum(1 for r in reals if r[prediction_key] in abstentions),
         },
     }
 
@@ -168,6 +191,7 @@ class ExternalDatasetEvaluator:
             "verdict": final.label,
             "score": final.score,
             "reason": final.reason,
+            "faces_detected": getattr(result, "faces_detected", None),
             "verdict_engine": getattr(result, "active_verdict_engine", "v3"),
             "primary_trigger": getattr(final, "primary_trigger", None),
             "triggering_models": getattr(final, "triggering_models", None) or [],
@@ -185,16 +209,20 @@ class ExternalDatasetEvaluator:
             labels = eval_res["labels"]
 
             record = {
-                "path": item["path"],
+                "path": item.get("manifest_path", item["path"]),
                 "actual_label": item["actual_label"],
                 "category": item["category"],
                 # Labeled as production_ensemble (never EfficientNet)
                 "production_verdict": eval_res["verdict"],
                 "production_score": eval_res["score"],
                 "production_reason": eval_res["reason"],
+                "faces_detected": eval_res.get("faces_detected"),
+                "verdict_engine": eval_res["verdict_engine"],
                 "primary_trigger": eval_res["primary_trigger"],
                 "triggering_models": ";".join(eval_res["triggering_models"]),
                 # Individual model scores stored in separate columns
+                "score_authenticity": scores.get("authenticity"),
+                "label_authenticity": labels.get("authenticity"),
                 "score_efficientnet": scores.get("efficientnet"),
                 "score_vit": scores.get("vit"),
                 "score_community_vit": scores.get("community_vit"),
@@ -206,9 +234,13 @@ class ExternalDatasetEvaluator:
                 "label_sbi": labels.get("sbi"),
                 "label_hybrid_srm": labels.get("hybrid_srm"),
             }
+            if "subset" in item:
+                record["subset"] = item["subset"]
             records.append(record)
 
-        fields = list(records[0]) if records else ["path", "actual_label", "category"]
+        if not records:
+            raise ValueError(f"No test images found in {dataset_dir}")
+        fields = list(records[0])
         csv_path = output_dir / "predictions.csv"
         with csv_path.open("w", newline="", encoding="utf-8") as stream:
             writer = csv.DictWriter(stream, fieldnames=fields)
@@ -234,6 +266,19 @@ class ExternalDatasetEvaluator:
                 if name != "real"
             },
         }
+        subsets = defaultdict(list)
+        for record in records:
+            if record.get("subset"):
+                subsets[record["subset"]].append(record)
+        if subsets:
+            summary["by_subset"] = {name: compute_production_metrics(rows) for name, rows in subsets.items()}
+        if records[0]["verdict_engine"] == "face_ensemble":
+            eligible = [r for r in records if r["faces_detected"] and r["production_reason"] != "no_usable_face"]
+            summary["face_gate"] = {
+                "no_face": sum(r["production_verdict"] == "NO_FACE" for r in records),
+                "all_faces_rejected": sum(r["production_reason"] == "no_usable_face" for r in records),
+                "images_with_usable_faces": compute_production_metrics(eligible),
+            }
 
         (output_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
         self._write_markdown(summary, output_dir / "report.md")
@@ -242,18 +287,18 @@ class ExternalDatasetEvaluator:
     @staticmethod
     def _write_markdown(summary: Dict[str, Any], path: Path) -> None:
         lines = [
-            "# External Dataset Evaluation (Production Ensemble v3)",
+            "# External Dataset Evaluation (Production Image Verdict)",
             "",
             f"Images: {summary['images']}",
             "",
             "## Overall Metrics",
             "",
-            "| Evaluation Target | Fake Recall (All Fakes) | Abstention Rate | Authentic FPR | Conclusive Accuracy |",
-            "|---|---:|---:|---:|---:|",
+            "| Evaluation Target | Strict Accuracy | Fake Recall (All Fakes) | Abstention Rate | Authentic FPR | Conclusive Accuracy |",
+            "|---|---:|---:|---:|---:|---:|",
         ]
         for name, values in summary["overall"].items():
             lines.append(
-                f"| **{name}** | {values['fake_recall_all_fakes_percent']:.2f}% (CI: {values['fake_recall_ci_95']}) "
+                f"| **{name}** | {values['strict_accuracy_percent']:.2f}% | {values['fake_recall_all_fakes_percent']:.2f}% (CI: {values['fake_recall_ci_95']}) "
                 f"| {values['abstention_rate_percent']:.2f}% (CI: {values['abstention_ci_95']}) "
                 f"| {values['fpr_on_authentic_percent']:.2f}% (CI: {values['fpr_ci_95']}) "
                 f"| {values['conclusive_accuracy_percent']:.2f}% (CI: {values['conclusive_accuracy_ci_95']}) |"
@@ -277,7 +322,7 @@ class ExternalDatasetEvaluator:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("dataset_dir", type=Path)
+    parser.add_argument("dataset_dir", type=Path, help="Directory containing real/ and fake/, or a labeled test CSV")
     parser.add_argument("--output-dir", type=Path, default=Path("outputs/external_evaluation"))
     args = parser.parse_args()
     summary = ExternalDatasetEvaluator().run(args.dataset_dir, args.output_dir)

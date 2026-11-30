@@ -12,7 +12,7 @@ Guarantees:
 from __future__ import annotations
 
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 import numpy as np
 from PIL import Image
 
@@ -21,7 +21,8 @@ from src.image_detection.inference import DeepFakeInferenceEngine, FaceCropArtif
 
 class TestMultiFaceWholeImageViTs(unittest.TestCase):
     def setUp(self):
-        self.engine = DeepFakeInferenceEngine(auto_load=False, load_router=False)
+        with patch.dict("os.environ", {"VERDICT_ENGINE": "v3"}):
+            self.engine = DeepFakeInferenceEngine(auto_load=False, load_router=False)
         self.engine.primary_model = MagicMock()
         # Mock batch forward pass output for 4 faces: (4, 2) logits
         import torch
@@ -83,23 +84,14 @@ class TestMultiFaceWholeImageViTs(unittest.TestCase):
         # Image-level verdict reflects the face manipulation
         self.assertEqual(result.final_prediction.label, "FAKE")
 
-    def test_vits_scores_preserved_when_no_faces_detected(self):
-        """When 0 faces are detected, whole-image ViTs run once and their scores are preserved."""
-        dummy_full = Image.new("RGB", (400, 400), "green")
+    def test_no_detectors_run_when_no_faces_detected(self):
         self.engine.detect_and_crop_faces = MagicMock(return_value=[])
-
-        result = self.engine.predict_image(dummy_full, include_gradcam=False)
-
-        self.assertEqual(self.engine.secondary_model.predict.call_count, 1)
-        self.assertEqual(self.engine.community_vit_model.predict.call_count, 1)
-        self.assertEqual(result.faces_detected, 0)
-        self.assertEqual(result.final_prediction.label, "INCONCLUSIVE")
-        # Preserved available scores
-        avail = result.final_prediction.available_scores
-        self.assertIn("vit", avail)
-        self.assertIn("community_vit", avail)
-        self.assertAlmostEqual(avail["vit"], 0.12)
-        self.assertAlmostEqual(avail["community_vit"], 0.05)
+        result = self.engine.predict_image(Image.new("RGB", (400, 400)))
+        self.assertEqual(result.final_prediction.label, "NO_FACE")
+        self.assertEqual(result.final_prediction.available_scores, {})
+        self.engine.secondary_model.predict.assert_not_called()
+        self.engine.community_vit_model.predict.assert_not_called()
+        self.engine.primary_model.assert_not_called()
 
 
 if __name__ == "__main__":

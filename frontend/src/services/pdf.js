@@ -1,10 +1,13 @@
 import { jsPDF } from 'jspdf';
-import { formatBytes, formatDate, modelNames, percent, readable, verdictName } from './format';
+import { explainVerdict, formatBytes, formatDate, modelNames, percent, readable, reportVerdict, verdictName } from './format';
 
 // Use native PDF text and measured pages: browser screenshots can clip CSS grids
 // and split evidence images when a report spans more than one page.
 export async function exportReportPdf(result) {
   const pdf = new jsPDF({ unit: 'mm', format: 'a4', compress: true });
+  const outcome = reportVerdict(result);
+  const hasFace = outcome !== 'NO_FACE';
+  const ensemble = result.active_verdict_engine === 'face_ensemble';
   const margin = 17;
   const width = 176;
   const bottom = 273;
@@ -54,9 +57,9 @@ export async function exportReportPdf(result) {
   paragraph(`${result.reportId} / ${formatDate(result.timestamp)}`, { size: 9 });
   pdf.setFillColor('#f0f3e9'); pdf.rect(margin, y, width, 58, 'F');
   addImage(result.originalImageBase64 || result.final_prediction.face_crop_base64, margin + 5, y + 5, 46, 48);
-  line('Image verdict', margin + 59, y + 13, 10, muted);
-  verdict(result.final_prediction.label, margin + 59, y + 28);
-  line(`Model score: ${percent(result.final_prediction.score)}`, margin + 59, y + 39, 10);
+  line(hasFace ? 'Overall verdict' : 'Face detection', margin + 59, y + 13, 10, muted);
+  verdict(outcome, margin + 59, y + 28, hasFace ? 25 : 18);
+  if (hasFace && result.final_prediction.score != null) line(`${ensemble ? 'Combined score' : 'Model score'} ${percent(result.final_prediction.score)}`, margin + 59, y + 39, 10);
   line(`${result.faces_detected ?? 0} face(s) detected`, margin + 59, y + 47, 10, muted);
   y += 72;
   heading('Image details');
@@ -69,32 +72,34 @@ export async function exportReportPdf(result) {
     ['Compute device', result.execution_device || 'Not recorded'],
   ]);
   heading('Reading this result');
-  if (result.final_prediction.reason) paragraph(readable(result.final_prediction.reason));
-  paragraph(result.message || 'Analysis completed using the available models.');
-  paragraph(result.final_prediction.fusion?.policy || 'The backend decision rule determines the image verdict. See the diagnostic model scores below.');
+  paragraph(explainVerdict(result));
+  if (hasFace && result.final_prediction.fusion?.policy) paragraph(result.final_prediction.fusion.policy);
 
-  room(43);
-  heading('Observations & limitations');
-  paragraph('Scores are uncalibrated model outputs, not verified probabilities of authenticity. Grad-CAM shows model attention, not a confirmed manipulation boundary. Compression, image quality, and unfamiliar generators can affect results. Assess this report alongside the original source and context.', { size: 9 });
+  if (hasFace) {
+    room(43);
+    heading('Observations & limitations');
+    paragraph('Scores are uncalibrated model outputs, not verified probabilities of authenticity. Grad-CAM shows model attention, not a confirmed manipulation boundary. Compression, image quality, and unfamiliar generators can affect results. Assess this report alongside the original source and context.', { size: 9 });
+  }
   paragraph('The JSON download contains the complete response, including every returned diagnostic field.', { size: 9 });
 
-  for (const face of [result.final_prediction, ...(result.predictions || [])]) {
+  const evidence = hasFace ? [...(ensemble ? [] : [result.final_prediction]), ...(result.predictions || [])] : [];
+  for (const face of evidence) {
     newPage();
     heading(face.face_id > 0 ? `Face ${face.face_id} / specialist analysis` : 'Image assessment / specialist analysis');
     verdict(face.label, margin, y + 3, 20); y += 15;
     if (face.reason) paragraph(readable(face.reason), { size: 9, gap: 2 });
     line('Specialist model', margin + 3, y, 9, muted);
-    line('Prediction', margin + 98, y, 9, muted);
+    if (!ensemble) line('Prediction', margin + 98, y, 9, muted);
     line('Fake score', margin + 142, y, 9, muted); y += 5;
     for (const [key, name] of modelNames) {
-      if (key === 'authenticity' && !face.authenticity) continue;
+      if (['authenticity', 'portrait_context', 'deepguard'].includes(key) && !face[key]) continue;
       room(11);
       const model = face[key];
       const available = model && model.loaded !== false && model.score != null;
       pdf.setFillColor('#f0f3e9'); pdf.rect(margin, y, width, 10, 'F');
       line(name, margin + 3, y + 6.5, 9);
-      line(available ? verdictName(model.label) : 'Unavailable', margin + 98, y + 6.5, 9);
-      line(available ? percent(model.probabilities?.FAKE) : '-', margin + 142, y + 6.5, 9); y += 11;
+      if (!ensemble) line(available ? verdictName(model.label) : 'Unavailable', margin + 98, y + 6.5, 9);
+      line(available ? percent(face.fusion?.input_scores?.[key] ?? model.probabilities?.FAKE) : '-', margin + 142, y + 6.5, 9); y += 11;
     }
     y += 10;
     const visuals = [['Face crop', face.face_crop_base64], ['Grad-CAM attention', face.gradcam_heatmap_base64], ['Combined view', face.gradcam_overlay_base64]].filter(([, data]) => data);

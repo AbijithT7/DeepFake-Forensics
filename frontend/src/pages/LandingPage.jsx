@@ -25,7 +25,7 @@ export function LandingPage() {
       </figure>
     </section>
     <div className="container capability-strip" aria-label="Analysis capabilities">
-      {[[ScanFace, 'Face-first analysis', 'SCRFD localization'], [Layers3, 'Five perspectives', 'Specialist detectors'], [ChartNoAxesCombined, 'Visible evidence', 'Grad-CAM attribution'], [FileText, 'The complete picture', 'Downloadable reports']].map(([Icon, title, description]) => <div className="capability enter" key={title}><Icon size={28} strokeWidth={1.3} aria-hidden="true" /><div><strong>{title}</strong><span>{description}</span></div></div>)}
+      {[[ScanFace, 'Face-first analysis', 'SCRFD localization'], [Layers3, 'Combined verdict', 'Face ensemble'], [ChartNoAxesCombined, 'Visible evidence', 'Grad-CAM attribution'], [FileText, 'The complete picture', 'Downloadable reports']].map(([Icon, title, description]) => <div className="capability enter" key={title}><Icon size={28} strokeWidth={1.3} aria-hidden="true" /><div><strong>{title}</strong><span>{description}</span></div></div>)}
     </div>
     <section id="try-it" className="sample-section">
       <div className="container sample-layout">
@@ -45,7 +45,7 @@ export function LandingPage() {
     </section>
     <section className="container approach-section">
       <h2 data-reveal>Evidence you can inspect.</h2>
-      <div className="approach-body"><p data-reveal>DeepTrace brings several detectors into one place, with face-level results and visual explanations you can inspect yourself.</p><p data-reveal>A model score is a signal, not proof. See where models agree, where they differ, and when the image does not support a clear answer.</p><a data-reveal href="#/about" className="text-link">Understand the process <MoveUpRight size={18} /></a></div>
+      <div className="approach-body"><p data-reveal>DeepTrace combines detector scores on each visible face into one verdict. You can inspect the face crops and visual explanations behind it.</p><p data-reveal>A model score is a signal, not proof. See where models agree, where they differ, and when the image does not support a clear answer.</p><a data-reveal href="#/about" className="text-link">Understand the process <MoveUpRight size={18} /></a></div>
       <div className="example-evidence">{[[exampleFace, 'The face'], [exampleAttention, 'The model’s attention'], [exampleOverlay, 'The two, together']].map(([src, label]) => <figure data-reveal key={label}><img src={src} alt={`${label}: actual output from the project’s sample analysis`} width="350" height="350" loading="lazy" /><figcaption>{label}</figcaption></figure>)}</div>
       <p data-reveal className="example-caption small muted">An actual sample run through EfficientNet-B0. The heatmap shows model attention, not a confirmed edit.</p>
     </section>
