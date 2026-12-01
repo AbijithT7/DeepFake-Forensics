@@ -1,3 +1,12 @@
+---
+title: DeepFake Forensics (DeepTrace)
+emoji: 🔍
+colorFrom: green
+colorTo: gray
+sdk: docker
+app_port: 8000
+---
+
 # DeepFake Forensics (`DeepTrace`)
 
 Face-first deepfake and AI-generated image detector with Grad-CAM explainability, served by FastAPI and a React web UI.
