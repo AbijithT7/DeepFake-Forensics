@@ -38,6 +38,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const explanationIcon = document.getElementById("explanationIcon");
     const explanationTitle = document.getElementById("explanationTitle");
     const explanationText = document.getElementById("explanationText");
+    const modelDiagnostics = document.getElementById("modelDiagnostics");
+    const fusionReason = document.getElementById("fusionReason");
     const resetBtn = document.getElementById("resetBtn");
 
     // Alert Banner
@@ -318,19 +320,19 @@ document.addEventListener("DOMContentLoaded", () => {
                         </div>
 
                         <div class="visual-item">
-                            <span class="visual-item-title">2. Grad-CAM Heatmap</span>
+                            <span class="visual-item-title">2. EfficientNet Grad-CAM Heatmap</span>
                             <div class="visual-frame">
                                 <img src="${pred.gradcam_heatmap_base64}" alt="Grad-CAM Heatmap">
                             </div>
-                            <span class="visual-item-caption">Feature Attribution (Turbo)</span>
+                            <span class="visual-item-caption">EfficientNet feature attribution (Turbo)</span>
                         </div>
 
                         <div class="visual-item">
-                            <span class="visual-item-title">3. Attention Overlay</span>
+                            <span class="visual-item-title">3. EfficientNet Attention Overlay</span>
                             <div class="visual-frame">
                                 <img src="${pred.gradcam_overlay_base64 || pred.face_crop_base64}" alt="Grad-CAM Overlay">
                             </div>
-                            <span class="visual-item-caption">Active Regions Blended (Transparent Base)</span>
+                            <span class="visual-item-caption">EfficientNet attention</span>
                         </div>
                     </div>
 
@@ -364,37 +366,202 @@ document.addEventListener("DOMContentLoaded", () => {
             gradcamFacesContainer.appendChild(block);
         });
 
-        // 2. Render Final Verdict (Step 3: Fake or Real)
+        // 2. Render model diagnostics and the final v3 verdict
         const primaryPred = finalPred;
-        const overallLabel = primaryPred.label || "INCONCLUSIVE";
+        const activeEngine = data.active_verdict_engine || primaryPred.verdict_engine || "v3";
+        const rawVerdict = data.verdict || primaryPred.verdict || primaryPred.label || "INCONCLUSIVE";
+        
+        // In v3, REAL is strictly prohibited:
+        let overallLabel = rawVerdict.toUpperCase();
+        if (activeEngine === "v3" && overallLabel === "REAL") {
+            overallLabel = "INCONCLUSIVE";
+        }
 
-        outcomeBadge.textContent = overallLabel === "FAKE" ? "FAKE (MANIPULATED)" :
-                                   overallLabel === "REAL" ? "REAL (AUTHENTIC)" :
-                                   "INCONCLUSIVE";
+        const verdictReason = data.verdict_reason || primaryPred.verdict_reason || primaryPred.reason || "no_high_confidence_fake_signal";
+        const availableScores = data.available_scores || primaryPred.available_scores || {};
+        const unavailableModels = data.unavailable_models || primaryPred.unavailable_models || [];
+        const triggeringModels = data.triggering_models || primaryPred.triggering_models || [];
+        const triggeringScores = data.triggering_scores || primaryPred.triggering_scores || {};
+        const primaryTrigger = data.primary_trigger || primaryPred.primary_trigger || null;
+        const thresholds = data.thresholds || primaryPred.thresholds || {
+            efficientnet: 0.9000,
+            vit: 0.9000,
+            community_vit: 1.0000,
+            sbi: 0.9997,
+            hybrid_srm: 0.9000
+        };
+
+        function formatScore(score) {
+            return score === null || score === undefined ? "Unavailable" : `${(Number(score) * 100).toFixed(2)}%`;
+        }
+
+        function formatProb(prob) {
+            return prob === null || prob === undefined ? "—" : Number(prob).toFixed(4);
+        }
+
+        // 3. Populate Primary Verdict Banner
+        outcomeBadge.textContent = overallLabel;
         outcomeBadge.className = `outcome-badge ${overallLabel}`;
-
         resultStepCard.className = `card step-card result-card verdict-${overallLabel.toLowerCase()}`;
 
-        if (primaryPred.score !== null && primaryPred.score !== undefined) {
-            const scorePct = (primaryPred.score * 100).toFixed(1);
-            scoreValue.textContent = `${scorePct}%`;
-        } else {
-            scoreValue.textContent = "--%";
+        const triggerSummaryBanner = document.getElementById("triggerSummaryBanner");
+        const verdictEngineLabel = document.getElementById("verdictEngineLabel");
+        if (verdictEngineLabel) {
+            verdictEngineLabel.textContent = activeEngine === "legacy" ? "Legacy Fusion" : "Specialist Engine v3";
         }
 
         if (overallLabel === "FAKE") {
+            scoreValue.textContent = primaryPred.score != null ? formatScore(primaryPred.score) : "FAKE";
+            fusionReason.textContent = primaryTrigger ? `Triggered by ${primaryTrigger}` : "Specialist threshold exceeded";
+            
+            if (triggerSummaryBanner) {
+                triggerSummaryBanner.classList.remove("hidden");
+                const triggerTagsHtml = triggeringModels.map(m => {
+                    const score = triggeringScores[m] != null ? formatScore(triggeringScores[m]) : (availableScores[m] != null ? formatScore(availableScores[m]) : "");
+                    const isPrimary = (m === primaryTrigger);
+                    return `<span class="trigger-tag ${isPrimary ? "primary" : ""}"><strong>${m}</strong> (${score})${isPrimary ? " &bull; Primary" : ""}</span>`;
+                }).join(" ");
+
+                triggerSummaryBanner.innerHTML = `
+                    <div class="trigger-summary-header">
+                        <span>🚨 Manipulated Image Detected</span>
+                        ${primaryTrigger ? `<span class="primary-trigger-pill">Primary: ${primaryTrigger}</span>` : ""}
+                    </div>
+                    <p style="font-size: 0.85rem; color: #7f1d1d; margin: 0 0 6px 0;">
+                        One or more calibrated specialists exceeded their high-confidence detection threshold:
+                    </p>
+                    <div class="triggering-models-list">${triggerTagsHtml}</div>
+                `;
+            }
+
             explanationIcon.textContent = "🚨";
-            explanationTitle.textContent = "Synthetic / AI-Generated Face Detected";
-            explanationText.textContent = "Two independent classifiers agreed this face is manipulated. The Grad-CAM heatmap shows the EfficientNet-B0 regions supporting its vote.";
-        } else if (overallLabel === "REAL") {
-            explanationIcon.textContent = "✅";
-            explanationTitle.textContent = "Authentic Portrait Verified";
-            explanationText.textContent = "Two independent classifiers agreed this face is authentic. The Grad-CAM heatmap shows the EfficientNet-B0 regions supporting its vote.";
+            explanationTitle.textContent = "Synthetic / AI-Generated Manipulation Detected";
+            explanationText.textContent = `At least one specialist detector triggered a high-confidence FAKE signal (${triggeringModels.join(", ")}). The Grad-CAM heatmap shows EfficientNet convolutional attention, not forensic proof of manipulation.`;
         } else {
-            explanationIcon.textContent = "⚠️";
+            // INCONCLUSIVE
+            scoreValue.textContent = "INCONCLUSIVE";
+            fusionReason.textContent = verdictReason ? verdictReason.replace(/_/g, " ") : "no high confidence fake signal";
+
+            if (triggerSummaryBanner) {
+                triggerSummaryBanner.classList.add("hidden");
+                triggerSummaryBanner.innerHTML = "";
+            }
+
+            explanationIcon.textContent = "ℹ️";
             explanationTitle.textContent = "Inconclusive Analysis";
-            explanationText.textContent = `The system could not make a confident classification (${primaryPred.reason ? primaryPred.reason.replace(/_/g, " ") : "confidence below threshold"}). Please ensure the uploaded image has a clearly visible, well-lit human face.`;
+            explanationText.textContent = "No manipulation detected by these models. This does not confirm the image is authentic.";
         }
+
+        // 4. Populate Collapsed Details Section: 5 Specialist Table
+        const specialistSpecs = [
+            { key: "efficientnet", name: "EfficientNet-B0", input: "SCRFD face crop (15% margin)", arch: "CNN (224x224)" },
+            { key: "vit", name: "Original ViT", input: "Uncropped full image", arch: "Vision Transformer (224x224)" },
+            { key: "community_vit", name: "Community Forensics ViT", input: "Uncropped full image", arch: "Vision Transformer (384x384)" },
+            { key: "sbi", name: "SBI EfficientNet-B4", input: "SCRFD face crop (15% margin)", arch: "CNN (380x380)" },
+            { key: "hybrid_srm", name: "Hybrid SRM", input: "SCRFD face crop (15% margin)", arch: "Dual-stream CNN (224x224)" },
+        ];
+
+        let tableRowsHtml = specialistSpecs.map(spec => {
+            const isUnavailable = unavailableModels.includes(spec.key) || !(spec.key in availableScores);
+            const score = availableScores[spec.key];
+            const thresh = thresholds[spec.key] != null ? thresholds[spec.key] : 0.90;
+            const didFire = triggeringModels.includes(spec.key);
+            const isPrimary = (spec.key === primaryTrigger);
+
+            let statusBadge = "";
+            if (isUnavailable) {
+                statusBadge = `<span class="trigger-status-badge unavailable">Unavailable</span>`;
+            } else if (isPrimary) {
+                statusBadge = `<span class="trigger-status-badge primary">Primary Trigger</span>`;
+            } else if (didFire) {
+                statusBadge = `<span class="trigger-status-badge fired">Triggered</span>`;
+            } else {
+                statusBadge = `<span class="trigger-status-badge not-fired">Below Threshold</span>`;
+            }
+
+            return `
+                <tr>
+                    <td><strong>${spec.name}</strong><br><small style="color: var(--text-muted);">${spec.arch}</small></td>
+                    <td>${spec.input}</td>
+                    <td>${isUnavailable ? "Unavailable" : "Ready"}</td>
+                    <td><strong>${isUnavailable ? "—" : formatProb(score)}</strong></td>
+                    <td>${thresh != null ? Number(thresh).toFixed(4) : "—"}</td>
+                    <td>${statusBadge}</td>
+                </tr>
+            `;
+        }).join("");
+
+        // Shadow Routing passive diagnostic (if present)
+        const shadowRouting = primaryPred.shadow_routing || data.shadow_routing;
+        let shadowRoutingHtml = "";
+        if (shadowRouting) {
+            const routedType = shadowRouting.image_type || "UNKNOWN";
+            const routerConf = shadowRouting.router_confidence != null ?
+                `${(Number(shadowRouting.router_confidence) * 100).toFixed(1)}%` : "N/A";
+            const isRejected = shadowRouting.is_rejected;
+            const rejectionStatus = isRejected ?
+                `Rejected (${shadowRouting.rejection_reason || "low confidence"})` :
+                "Accepted (routed)";
+            const selectedSpecialists = shadowRouting.selected_specialists || [];
+            const specialistChips = selectedSpecialists.map(s =>
+                `<span class="specialist-chip active"><span class="chip-dot"></span>${s}</span>`
+            ).join(" ") || "<span>None selected</span>";
+
+            shadowRoutingHtml = `
+                <div class="router-shadow-diagnostic" style="margin-top: 16px;">
+                    <div class="model-diagnostic-header">
+                        <div class="router-header-title">
+                            <strong>DINOv2 Typology Router</strong>
+                            <span class="shadow-mode-pill">SHADOW MODE</span>
+                        </div>
+                        <span class="router-type-badge ${routedType}">${routedType}</span>
+                    </div>
+
+                    <div class="router-meta-grid">
+                        <div class="router-meta-item">
+                            <span class="router-meta-label">Predicted Typology</span>
+                            <strong class="router-meta-val">${routedType}</strong>
+                        </div>
+                        <div class="router-meta-item">
+                            <span class="router-meta-label">Router Confidence</span>
+                            <strong class="router-meta-val">${routerConf}</strong>
+                        </div>
+                        <div class="router-meta-item">
+                            <span class="router-meta-label">Routing Status</span>
+                            <strong class="router-meta-val">${rejectionStatus}</strong>
+                        </div>
+                    </div>
+
+                    <div class="router-specialists-section">
+                        <span class="router-section-label">Selected Specialists (${selectedSpecialists.length}):</span>
+                        <div class="specialist-chips">${specialistChips}</div>
+                    </div>
+
+                    <div class="shadow-isolation-notice">
+                        🛡️ <strong>Shadow Mode Active:</strong> Typology classification runs passively with frozen DINOv2 embeddings. It exerts zero influence over production verdicts.
+                    </div>
+                </div>
+            `;
+        }
+
+        modelDiagnostics.innerHTML = `
+            <table class="specialist-table">
+                <thead>
+                    <tr>
+                        <th>Specialist Model</th>
+                        <th>Input Setting</th>
+                        <th>Availability</th>
+                        <th>P(fake)</th>
+                        <th>Threshold (T<sub>i</sub>)</th>
+                        <th>Status</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    ${tableRowsHtml}
+                </tbody>
+            </table>
+            ${shadowRoutingHtml}
+        `;
 
         analysisResultsWrapper.classList.remove("hidden");
         document.getElementById("gradcamStepCard").scrollIntoView({ behavior: "smooth", block: "start" });

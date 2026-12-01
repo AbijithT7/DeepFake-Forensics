@@ -1,5 +1,14 @@
-"""Image Authenticity Detection Module.
-
-This package contains components for image-level deepfake and manipulation detection,
-including face extraction, CNN backbones, feature extraction, and classification.
 """
+Image detection package for DeepFake-Forensics.
+Unified on EfficientNet-B0 and SCRFD.
+"""
+
+from src.image_detection.efficientnet_model import DeepfakeEfficientNetB0
+from src.image_detection.face_detector import SCRFDFaceDetector
+from src.image_detection.inference import DeepFakeInferenceEngine
+
+__all__ = [
+    "DeepfakeEfficientNetB0",
+    "SCRFDFaceDetector",
+    "DeepFakeInferenceEngine",
+]

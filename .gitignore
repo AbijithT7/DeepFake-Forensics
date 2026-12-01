@@ -1,9 +1,25 @@
-# ==============================================================================
-# DeepFake Forensics - .gitignore
-# ==============================================================================
+# ==============================
+# SECRETS AND CREDENTIALS
+# ==============================
 
-# Python Virtual Environments
+.env
+.env.*
+!.env.example
+
+*.pem
+*.key
+*.p12
+*.pfx
+secrets.json
+credentials.json
+service-account*.json
+
+# ==============================
+# PYTHON ENVIRONMENT
+# ==============================
+
 .venv/
+.venv*/
 venv/
 ENV/
 env/
@@ -13,65 +29,33 @@ venv.bak/
 # Byte-compiled / optimized / DLL files (Python cache)
 __pycache__/
 *.py[cod]
-*$py.class
-*.so
+.pytest_cache/
+.mypy_cache/
 
-# Environment Variables & Secrets
-.env
-.env.local
-.env.*.local
-*.env
-!.env.example
+# ==============================
+# EDITOR AND OS FILES
+# ==============================
 
-# Downloaded Datasets & Data Files
-datasets/raw/*
-!datasets/raw/.gitkeep
-!datasets/raw/README.md
-datasets/processed/*
-!datasets/processed/.gitkeep
-!datasets/processed/README.md
-*.zip
-*.tar
-*.tar.gz
-*.tgz
-*.rar
-*.7z
-
-# Model Weights, Checkpoints & Pretrained Artifacts
-models/*
-!models/.gitkeep
-!models/README.md
-*.pt
-*.pth
-*.onnx
-*.safetensors
-*.ckpt
-*.h5
-*.bin
-*.pkl
-*.joblib
-
-# Generated Outputs, Reports, Visualizations & Logs
-outputs/*
-!outputs/.gitkeep
-!outputs/README.md
-*.log
-logs/
-
-# Jupyter Notebook Checkpoints
-.ipynb_checkpoints/
-*/.ipynb_checkpoints/*
-
-# IDEs & Editor Configurations
 .vscode/
 !.vscode/settings.json
 !.vscode/extensions.json
 .idea/
-*.swp
-*.swo
-*~
-
-# Operating System Files
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# ==============================
+# GENERATED FORENSIC OUTPUTS & SESSIONS
+# ==============================
+
+outputs/gradcam/*
+!outputs/gradcam/.gitkeep
+outputs/web_sessions/*
+!outputs/web_sessions/.gitkeep
+outputs/web_history.json
+outputs/evaluation/
+datasets/evaluation_benchmark/
+outputs/test_crops/
+outputs/diagnostics/
+outputs/v2/
+models/huggingface/
