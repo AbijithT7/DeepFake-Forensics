@@ -6,7 +6,13 @@ Images: 875
 
 | Evaluation Target | Strict Accuracy | Fake Recall (All Fakes) | Abstention Rate | Authentic FPR | Conclusive Accuracy |
 |---|---:|---:|---:|---:|---:|
-| **production_ensemble** | 57.14% | 52.05% (CI: [47.12, 56.99]) | 39.43% (CI: [36.11, 42.74]) | 5.10% (CI: [3.14, 6.86]) | 94.34% (CI: [92.45, 96.23]) |
+| **production_ensemble** | 60.46% | 53.70% (CI: [48.49, 58.63]) | 36.80% (CI: [33.49, 40.12]) | 3.92% (CI: [2.35, 5.69]) | 95.66% (CI: [93.85, 97.29]) |
+
+## Face detection and classification
+
+The detector found no face in 242 uploads. All detected faces failed quality checks in 63 more.
+
+Of the 570 uploads with a usable face, 92.81% received the correct label, counting the 17 inconclusive results as misses.
 
 ### Fake Category: gen_7
 
@@ -54,16 +60,16 @@ Images: 875
 
 | Evaluation Target | Fake Recall | Abstention Rate |
 |---|---:|---:|
-| **production_ensemble** | 97.14% | 2.86% |
+| **production_ensemble** | 100.00% | 0.00% |
 
 ### Fake Category: midjourney_people
 
 | Evaluation Target | Fake Recall | Abstention Rate |
 |---|---:|---:|
-| **production_ensemble** | 69.01% | 30.99% |
+| **production_ensemble** | 70.42% | 29.58% |
 
 ### Fake Category: paired_insight
 
 | Evaluation Target | Fake Recall | Abstention Rate |
 |---|---:|---:|
-| **production_ensemble** | 72.27% | 24.37% |
+| **production_ensemble** | 75.63% | 21.01% |

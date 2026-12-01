@@ -47,7 +47,7 @@ class TestInferenceEngine(unittest.TestCase):
         self.assertTrue(self.engine.is_ready)
         self.assertIsInstance(self.engine.primary_model, DeepfakeEfficientNetB0)
         self.assertTrue(self.engine.detector.is_available)
-        self.assertIsNotNone(self.engine.hybrid_srm_model)
+        self.assertIsNotNone(self.engine.community_vit_model)
 
         expected_device_type = "cuda" if torch.cuda.is_available() else "cpu"
         self.assertEqual(self.engine.device.type, expected_device_type)
@@ -55,27 +55,17 @@ class TestInferenceEngine(unittest.TestCase):
     def test_02_valid_real_image(self):
         """Verify inference on a valid real image produces correct verdict."""
         self.assertTrue(self.real_image_path.is_file())
-        result = self.engine.predict_image(self.real_image_path, model_name="efficientnet")
+        result = self.engine.predict_image(self.real_image_path)
 
-        if self.engine.active_engine == "v3" and not self.engine.allow_real:
-            self.assertEqual(result.status, "inconclusive")
-        else:
-            self.assertEqual(result.status, "success")
+        self.assertEqual(result.status, "success")
         self.assertGreaterEqual(result.faces_detected, 1)
-        if self.engine.active_engine in ("v4", "face_ensemble"):
-            self.assertEqual(result.final_prediction.label, "REAL")
-            self.assertEqual(result.final_prediction.prediction_scope, "image")
-        else:
-            self.assertEqual(result.model_name, "EfficientNet-B0")
+        self.assertEqual(result.final_prediction.label, "REAL")
+        self.assertEqual(result.final_prediction.prediction_scope, "image")
 
         pred = result.predictions[0]
         self.assertEqual(pred.face_id, 1)
-        if self.engine.active_engine == "v3" and not self.engine.allow_real:
-            self.assertEqual(pred.label, "INCONCLUSIVE")
-            self.assertEqual(pred.verdict_reason, "no_high_confidence_fake_signal")
-        else:
-            self.assertEqual(pred.label, "REAL")
-            self.assertGreaterEqual(pred.score, 0.60)
+        self.assertEqual(pred.label, "REAL")
+        self.assertGreaterEqual(pred.score, 0.60)
         self.assertEqual(pred.score_type, "uncalibrated_model_score")
         self.assertGreaterEqual(pred.efficientnet["score"], 0.90)
         self.assertEqual(pred.efficientnet["label"], "REAL")
@@ -83,38 +73,29 @@ class TestInferenceEngine(unittest.TestCase):
         self.assertEqual(len(pred.box), 4)
         self.assertIn("REAL", pred.probabilities)
         self.assertIn("FAKE", pred.probabilities)
-        self.assertIsNotNone(pred.hybrid_srm)
-        self.assertEqual(pred.hybrid_srm["label"], "REAL")
-        self.assertTrue(pred.hybrid_srm["loaded"])
 
     def test_03_valid_fake_image(self):
-        """Verify fake detection under v3 and disagreement preservation under legacy fusion."""
+        """Verify fake detection and regression samples under unified forensics."""
         self.assertTrue(self.fake_image_path.is_file())
-        result = self.engine.predict_image(self.fake_image_path, model_name="efficientnet")
-
-        if self.engine.active_engine != "legacy":
-            self.assertEqual(result.status, "success")
-        else:
-            self.assertEqual(result.status, "inconclusive")
+        result = self.engine.predict_image(self.fake_image_path)
+        self.assertEqual(result.status, "success")
         self.assertGreaterEqual(result.faces_detected, 1)
-        pred = result.predictions[0]
-        if self.engine.active_engine == "face_ensemble":
-            self.assertEqual(result.final_prediction.label, "FAKE")
-            self.assertEqual(pred.reason, "combined_face_score")
-        elif self.engine.active_engine == "v4":
-            self.assertEqual(result.final_prediction.label, "FAKE")
-            self.assertEqual(pred.reason, "face_specialists_agree_fake")
-        elif self.engine.active_engine == "v3":
-            self.assertEqual(pred.label, "FAKE")
-            self.assertEqual(pred.verdict_reason, "specialist_threshold_exceeded")
-        else:
-            self.assertEqual(pred.label, "INCONCLUSIVE")
-        if self.engine.active_engine != "face_ensemble":
-            self.assertEqual(pred.fusion["reason"], "model_disagreement")
-        self.assertEqual(pred.score_type, "uncalibrated_model_score")
-        self.assertIsNotNone(pred.hybrid_srm)
-        self.assertEqual(pred.hybrid_srm["label"], "FAKE")
-        self.assertTrue(pred.hybrid_srm["loaded"])
+        self.assertEqual(result.final_prediction.label, "FAKE")
+        self.assertEqual(result.predictions[0].label, "FAKE")
+        self.assertEqual(result.predictions[0].score_type, "uncalibrated_model_score")
+
+    def test_03b_regression_samples(self):
+        """Verify real-world AI, cutout fake, and real portraits classify accurately."""
+        cases = (
+            (PROJECT_ROOT / "frontend" / "src" / "assets" / "real-sample.jpg", "REAL"),
+            (PROJECT_ROOT / "frontend" / "src" / "assets" / "fake-sample.png", "FAKE"),
+            (PROJECT_ROOT / "tests" / "deepfake.png", "FAKE"),
+            (PROJECT_ROOT / "tests" / "real.jpg", "REAL"),
+        )
+        for sample_path, expected in cases:
+            with self.subTest(sample=sample_path.name):
+                res = self.engine.predict_image(sample_path)
+                self.assertEqual(res.final_prediction.label, expected)
 
     def test_04_no_face_image(self):
         """Verify no-face images return INCONCLUSIVE without failing."""
@@ -206,20 +187,14 @@ class TestInferenceEngine(unittest.TestCase):
         self.assertIn(payload["predicted_class"], ("FAKE", "REAL"))
         self.assertIn(payload["predicted_class_idx"], (0, 1))
 
-    def test_10_hybrid_srm_consensus_integration(self):
-        """Verify fifth model (Hybrid SRM) is included in multi-model consensus assessment."""
+    def test_10_unified_forensics_signals_present(self):
+        """Verify all unified forensic signals populate predict_image results."""
         result = self.engine.predict_image(self.real_image_path)
         pred = result.predictions[0]
-        self.assertIsNotNone(pred.hybrid_srm)
-        self.assertTrue(pred.hybrid_srm["loaded"])
-        if self.engine.active_engine == "face_ensemble":
-            self.assertIn("hybrid_srm", pred.available_scores)
-            self.assertEqual(pred.combined_result["score"], pred.score)
-            self.assertEqual(pred.combined_result["label"], result.final_prediction.label)
-            return
-        self.assertIn("qualifying_votes", pred.combined_result)
-        self.assertIn("hybrid_srm", pred.combined_result["qualifying_votes"])
-        self.assertEqual(pred.combined_result["qualifying_votes"]["hybrid_srm"], "REAL")
+        for key in ("portrait_context", "authenticity", "community_vit", "efficientnet"):
+            self.assertIn(key, pred.available_scores)
+        self.assertEqual(pred.combined_result["score"], pred.score)
+        self.assertEqual(pred.combined_result["label"], result.final_prediction.label)
 
 
 if __name__ == "__main__":

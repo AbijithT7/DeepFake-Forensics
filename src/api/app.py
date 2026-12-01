@@ -38,13 +38,14 @@ from src.api.schemas import (
 )
 from src.image_detection.inference import (
     DEFAULT_UNCERTAINTY_THRESHOLD,
-    FACE_AGREEMENT_THRESHOLD,
+    STYLEGAN_OVERRIDE_THRESHOLD,
+    STYLEGAN_VETO_THRESHOLD,
     DeepFakeInferenceEngine,
     ImageTooLargeError,
     InvalidImageError,
 )
-from src.image_detection.community_forensics_vit import IMAGE_HEAD_PATH
-from src.image_detection.face_ensemble import FACE_ENSEMBLE_PATH, SCORE_KEYS
+from src.image_detection.community_forensics_vit import REPO_ID
+from src.image_detection.face_ensemble import FACE_ENSEMBLE_PATH
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -107,10 +108,8 @@ def get_limiter() -> InferenceConcurrencyLimiter:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """
-    Lifespan context manager: loads EfficientNet-B0, ViT, and SCRFD once when server starts.
-    """
-    logger.info("Initializing DeepFake Forensic Inference Engine (EfficientNet-B0 + ViT + CommunityForensics + SBI + Hybrid SRM + SCRFD)...")
+    """Lifespan context manager: loads SCRFD, CommunityForensics-ViT, and EfficientNet-B0."""
+    logger.info("Initializing DeepFake Forensic Inference Engine (CommunityForensics-ViT + EfficientNet-B0 + SCRFD)...")
     engine = DeepFakeInferenceEngine(auto_load=True)
     app.state.engine = engine
     logger.info(
@@ -151,11 +150,8 @@ if FRONTEND_DIR.is_dir():
 
 @app.get("/", include_in_schema=False)
 async def serve_frontend():
-    if _serve_dist:
-        index_path = FRONTEND_DIST_DIR / "index.html"
-    else:
-        index_path = FRONTEND_DIR / "standalone.html"
-    if index_path.is_file():
+    index_path = FRONTEND_DIST_DIR / "index.html"
+    if _serve_dist and index_path.is_file():
         return FileResponse(str(index_path))
     return JSONResponse(
         {
@@ -192,40 +188,24 @@ async def invalid_image_handler(request: Request, exc: InvalidImageError):
     tags=["System"],
 )
 async def health_check(engine: DeepFakeInferenceEngine = Depends(get_engine)):
-    """
-    Returns real-time operational status, active compute device (CPU/CUDA),
-    and EfficientNet-B0 checkpoint loading status.
-    """
+    """Returns operational status, active compute device, and model readiness."""
     is_primary_ready = engine.primary_model is not None
+    vit = engine.community_vit_model
+    is_vit_ready = vit is not None
     overall_status = "healthy" if engine.is_ready else "degraded"
-    all_loaded = all(
-        [
-            is_primary_ready,
-            engine.secondary_model is not None,
-            engine.community_vit_model is not None,
-            engine.sbi_model is not None,
-            engine.hybrid_srm_model is not None,
-        ]
-    )
+    all_loaded = engine.is_ready and getattr(vit, "image_head", None) is not None and getattr(vit, "context_head", None) is not None
 
     return HealthResponseSchema(
         status=overall_status,
-        active_verdict_engine=getattr(engine, "active_engine", "v3"),
+        active_verdict_engine=getattr(engine, "active_engine", "unified_forensics"),
         face_ensemble_loaded=engine.face_ensemble is not None,
-        portrait_context_loaded=getattr(engine.community_vit_model, "context_head", None) is not None,
-        authenticity_loaded=getattr(engine.community_vit_model, "image_head", None) is not None,
+        portrait_context_loaded=getattr(vit, "context_head", None) is not None,
+        authenticity_loaded=getattr(vit, "image_head", None) is not None,
         all_specialists_loaded=all_loaded,
         primary_model_loaded=is_primary_ready,
-        secondary_model_loaded=engine.secondary_model is not None,
-        community_vit_loaded=engine.community_vit_model is not None,
-        sbi_loaded=engine.sbi_model is not None,
-        hybrid_srm_loaded=engine.hybrid_srm_model is not None,
-        router_loaded=engine.image_type_router is not None,
-        router_mode="shadow" if engine.shadow_mode else "disabled",
-        routing_policy=getattr(engine, "routing_policy", "safeguard"),
-        safeguard_confidence_threshold=getattr(engine, "safeguard_confidence_threshold", 0.85),
+        community_vit_loaded=is_vit_ready,
         primary_model="EfficientNet-B0",
-        face_detector="SCRFD (ONNX)",
+        face_detector="SCRFD-500M (ONNX)",
         device=str(engine.device),
         cuda_available=torch.cuda.is_available(),
     )
@@ -238,103 +218,62 @@ async def health_check(engine: DeepFakeInferenceEngine = Depends(get_engine)):
     tags=["Models"],
 )
 async def models_info(engine: DeepFakeInferenceEngine = Depends(get_engine)):
-    """
-    Returns architecture metadata, checkpoint path, resolution requirements,
-    and output classification schema for all active classifiers.
-    """
-    image_mode = engine.active_engine == "v4"
-    ensemble_mode = engine.active_engine == "face_ensemble"
+    """Returns metadata for the unified DeepFake Forensics pipeline."""
+    vit = engine.community_vit_model
     return ModelsInfoResponseSchema(
-        active_verdict_engine=engine.active_engine,
-        decision_rule={"name": "Face ensemble", "method": "logistic_regression",
-                       "inputs": list(SCORE_KEYS), "input_scope": "face", "single_face_portrait_context": True,
-                       "minimum_class_score": DEFAULT_UNCERTAINTY_THRESHOLD} if ensemble_mode else None,
+        active_verdict_engine=getattr(engine, "active_engine", "unified_forensics"),
+        decision_rule={
+            "name": "Unified Forensics",
+            "method": "evidence_max_with_rvf10k_stylegan_corroboration_and_cutout_head",
+            "inputs": ["portrait_context", "authenticity", "community_vit", "efficientnet"],
+            "minimum_class_score": DEFAULT_UNCERTAINTY_THRESHOLD,
+        },
         authenticity_model=ModelDetailSchema(
-            name="Authenticity classifier", checkpoint=str(FACE_ENSEMBLE_PATH if ensemble_mode else IMAGE_HEAD_PATH),
-            status="loaded" if getattr(engine.community_vit_model, "image_head", None) is not None else "unavailable",
-            input_resolution="384x384", normalization="Community Forensics CLIP preprocessing",
-            classes=["REAL", "FAKE"], score_type="uncalibrated_model_score",
-            description="Scores a detected face crop." if ensemble_mode else "Scores the frame with face context.",
-        ) if ensemble_mode or image_mode else None,
-        specialist_thresholds=({"efficientnet": FACE_AGREEMENT_THRESHOLD, "hybrid_srm": FACE_AGREEMENT_THRESHOLD}
-                               if image_mode else engine.v3_thresholds if engine.active_engine == "v3" else {}),
-        authenticity_thresholds={"minimum_class_score": DEFAULT_UNCERTAINTY_THRESHOLD} if image_mode else None,
+            name="Face Authenticity Head",
+            checkpoint=str(FACE_ENSEMBLE_PATH),
+            status="loaded" if getattr(vit, "image_head", None) is not None else "unavailable",
+            input_resolution="384x384",
+            normalization="Community Forensics CLIP preprocessing",
+            classes=["FAKE", "REAL"],
+            score_type="uncalibrated_model_score",
+            description="Calibrated linear head over CommunityForensics-ViT face-crop embeddings.",
+        ),
+        portrait_context_model=ModelDetailSchema(
+            name="Portrait Context Head",
+            checkpoint=str(FACE_ENSEMBLE_PATH),
+            status="loaded" if getattr(vit, "context_head", None) is not None else "unavailable",
+            input_resolution="384x384",
+            normalization="Community Forensics CLIP preprocessing",
+            classes=["FAKE", "REAL"],
+            score_type="uncalibrated_model_score",
+            description="Calibrated 2-view head pairing full-frame composition with the detected face crop.",
+        ),
+        community_vit_model=ModelDetailSchema(
+            name="Community Forensics ViT (CVPR 2025)",
+            checkpoint=REPO_ID,
+            status="loaded" if vit is not None else "unavailable",
+            input_resolution="384x384 (shortest-edge 440 + center-crop 384)",
+            normalization="CLIP normalization (mean=[0.4815, 0.4578, 0.4082], std=[0.2686, 0.2613, 0.2758])",
+            classes=["FAKE", "REAL"],
+            score_type="uncalibrated_model_score",
+            description="ViT-Small trained across diverse AI generators and face-swap manipulations.",
+        ),
         primary_model=ModelDetailSchema(
             name="EfficientNet-B0",
-            checkpoint=str(engine.primary_checkpoint),
+            checkpoint=str(getattr(engine, "checkpoint_path", "models/efficientnet_b0_best.pth")),
             status="loaded" if engine.primary_model is not None else "unavailable",
             input_resolution="224x224",
             normalization="ImageNet (mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])",
             classes=["FAKE", "REAL"],
             score_type="uncalibrated_model_score",
-            description=(
-                "Primary classifier based on pretrained EfficientNet-B0 "
-                "with Global Average Pooling and binary classification head. "
-                "Evaluates strictly isolated, validated face crops."
-            ),
+            description="EfficientNet-B0 on SCRFD face crops for StyleGAN corroboration and Grad-CAM heatmaps.",
         ),
-        secondary_model=ModelDetailSchema(
-            name="ViT-v2 (Hugging Face)",
-            checkpoint="prithivMLmods/Deep-Fake-Detector-v2-Model",
-            status="loaded" if engine.secondary_model is not None else "unavailable",
-            input_resolution="224x224",
-            normalization="ViTImageProcessor default normalization",
-            classes=["FAKE", "REAL"],
-            score_type="uncalibrated_model_score",
-            description="Vision Transformer fine-tuned for generic deepfake artifact recognition.",
-        ),
-        community_vit_model=ModelDetailSchema(
-            name="Community Forensics ViT (CVPR 2025)",
-            checkpoint="buildborderless/CommunityForensics-DeepfakeDet-ViT",
-            status="loaded" if engine.community_vit_model is not None else "unavailable",
-            input_resolution="384x384 (shortest-edge 440 + center-crop 384)",
-            normalization="CLIP normalization (mean=[0.4815, 0.4578, 0.4082], std=[0.2686, 0.2613, 0.2758])",
-            classes=["FAKE", "REAL"],
-            score_type="uncalibrated_model_score",
-            description="ViT-Small trained on 2.7M images across 4,803 generative models for robust generalized synthetic image detection.",
-        ),
-        sbi_model=ModelDetailSchema(
-            name="SBI EfficientNet-B4 (CVPR 2022)",
-            checkpoint=str(PROJECT_ROOT / "models" / "sbi" / "FFraw.tar"),
-            status="loaded" if engine.sbi_model is not None else "unavailable",
-            input_resolution="380x380",
-            normalization="[0, 1] float scaling (raw / 255.0)",
-            classes=["FAKE", "REAL"],
-            score_type="uncalibrated_model_score",
-            description="EfficientNet-B4 trained on Self-Blended Images (SBIs) targeting subtle facial synthesis blending boundaries.",
-        ),
-        hybrid_srm_model=ModelDetailSchema(
-            name="Hybrid SRM Detector (Phase 2)",
-            checkpoint="AdityaManojShinde/deepfake-detector (deepfake_detector_phase2.pth)",
-            status="loaded" if engine.hybrid_srm_model is not None else "unavailable",
-            input_resolution="224x224",
-            normalization="ImageNet (mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])",
-            classes=["FAKE", "REAL"],
-            score_type="uncalibrated_model_score",
-            description=(
-                "Dual-stream CNN combining spatial EfficientNet-B4 and SRM frequency "
-                "residual Xception stream trained on 140k faces (StyleGAN2 vs FFHQ)."
-            ),
-        ),
-        router={
-            "status": "loaded" if engine.image_type_router is not None else "unavailable",
-            "mode": "shadow" if engine.shadow_mode else "disabled",
-            "backbone": "DINOv2 (facebook/dinov2-base, frozen 768-d)",
-            "classifier": "LogisticRegression (L2, C=10.0)",
-            "classes": [
-                "REAL",
-                "STYLEGAN_GAN",
-                "DIFFUSION",
-                "FACE_SWAP",
-                "INPAINTING",
-                "OTHER_SYNTHETIC",
-                "UNKNOWN",
-            ],
-            "rejection_threshold": 0.45,
-            "routing_strategy": engine.get_specialist_routing_map(),
+        specialist_thresholds={
+            "stylegan_override": STYLEGAN_OVERRIDE_THRESHOLD,
+            "stylegan_veto": STYLEGAN_VETO_THRESHOLD,
         },
-        default_model="face_ensemble" if ensemble_mode else "authenticity" if image_mode else "efficientnet",
-        face_detector="SCRFD",
+        default_model="unified_forensics",
+        face_detector="SCRFD-500M",
         device=str(engine.device),
         cuda_available=torch.cuda.is_available(),
         default_uncertainty_threshold=DEFAULT_UNCERTAINTY_THRESHOLD,

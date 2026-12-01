@@ -2,7 +2,7 @@ import React from 'react';
 import { ArrowRight, Plus, ScanFace } from 'lucide-react';
 import { useAnalysis } from '../context/AnalysisContext';
 import { EmptyState, ResultNav, Verdict, Notice } from '../components/Shared';
-import { explainVerdict, percent, reportVerdict } from '../services/format';
+import { explainVerdict, isUnifiedEngine, percent, reportVerdict } from '../services/format';
 
 export function ResultsPage() {
   const { analysisResult: result, resetAnalysis, navigateTo, systemHealth } = useAnalysis();
@@ -25,14 +25,15 @@ export function ResultsPage() {
         <span className="muted">{hasFace ? 'Overall verdict' : 'Face detection'}</span>
         <Verdict value={verdict} large />
         <p>{explainVerdict(result)}</p>
+        {hasFace && result.predictions?.some(face => face.quality_reason) && result.verdict_reason !== 'no_usable_face' && <p>{result.message}</p>}
         <div className="verdict-metrics">
-          {hasFace && final.score != null && <div><span>{result.active_verdict_engine === 'face_ensemble' ? 'Combined score' : 'Model score'}</span><strong>{percent(final.score)}</strong></div>}
+          {hasFace && final.score != null && <div><span>{isUnifiedEngine(result.active_verdict_engine) ? 'Combined score' : 'Model score'}</span><strong>{percent(final.score)}</strong></div>}
           <div><span>Faces detected</span><strong>{result.faces_detected ?? '—'}</strong></div>
           {result.processingTimeSeconds != null && <div><span>Analysis time</span><strong>{result.processingTimeSeconds.toFixed(2)} s</strong></div>}
         </div>
       </div>
     </section>
-    {hasFace && <div className="button-row">
+    {hasFace && <div className="button-row verdict-actions">
       <button className="button button-secondary" onClick={() => navigateTo('report')}>View report</button>
       {result.predictions?.some(face => face.face_crop_base64) && <button className="button" onClick={() => navigateTo('explainability')}>Explore visual evidence <ArrowRight size={18} /></button>}
     </div>}

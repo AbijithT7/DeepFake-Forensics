@@ -254,6 +254,7 @@ input[type='checkbox'] { accent-color: var(--accent-text); width: 18px; height: 
 .result-nav a:hover { background: var(--surface); color: var(--ink); }
 .filename { overflow-wrap: anywhere; }
 .verdict-panel { display: grid; grid-template-columns: .65fr 1.65fr; background: var(--surface); gap: 40px; padding: 28px; border-radius: var(--radius); }
+.verdict-actions { margin-top: 32px; }
 .result-portrait { min-height: 260px; max-height: 330px; display: grid; place-items: center; background: var(--bg); }
 .result-portrait img { width: 100%; height: 100%; max-height: 330px; object-fit: contain; }
 .verdict-content { padding: 6px 12px 6px 0; }
@@ -562,6 +563,7 @@ meter::-moz-meter-bar { background: var(--accent-text); }
   .result-nav { gap: 4px; margin-bottom: 24px; display: grid; grid-template-columns: 1fr 1fr; }
   .result-nav a { padding: 10px 12px; justify-content: center; background: var(--surface); }
   .verdict-panel { grid-template-columns: 1fr; padding: 18px; gap: 22px; }
+  .verdict-actions { margin-top: 24px; }
   .result-portrait { height: 230px; min-height: 230px; }
   .result-portrait img { max-height: 230px; }
   .verdict-content { padding: 0 3px 5px; }

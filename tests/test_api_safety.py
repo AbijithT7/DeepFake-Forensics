@@ -19,22 +19,10 @@ class TestAPISafety(unittest.TestCase):
     def setUp(self):
         self.client = TestClient(app)
         self.mock_engine = MagicMock(spec=DeepFakeInferenceEngine)
-        self.mock_engine.active_engine = "v3"
-        self.mock_engine.v3_thresholds = {
-            "efficientnet": 0.90,
-            "vit": 0.90,
-            "community_vit": 1.00,
-            "sbi": 0.9997,
-            "hybrid_srm": 0.90,
-        }
+        self.mock_engine.active_engine = "unified_forensics"
         self.mock_engine.is_ready = True
         self.mock_engine.primary_model = MagicMock()
-        self.mock_engine.secondary_model = MagicMock()
         self.mock_engine.community_vit_model = MagicMock()
-        self.mock_engine.sbi_model = MagicMock()
-        self.mock_engine.hybrid_srm_model = MagicMock()
-        self.mock_engine.image_type_router = None
-        self.mock_engine.routing_policy = "safeguard"
         app.dependency_overrides[get_engine] = lambda: self.mock_engine
 
     def tearDown(self):
@@ -98,8 +86,8 @@ class TestAPISafety(unittest.TestCase):
                 uncertainty_threshold=0.6,
                 message=f"payload_len_{val}",
                 predictions=[],
-                active_verdict_engine="v3",
-                verdict_source="specialist_any_fake_v3",
+                active_verdict_engine="unified_forensics",
+                verdict_source="unified_forensics",
             )
 
         self.mock_engine.predict_image.side_effect = fake_predict

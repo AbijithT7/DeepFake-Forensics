@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { ArrowRight, Check, FileSearch, X, Info } from 'lucide-react';
 import { useAnalysis } from '../context/AnalysisContext';
-import { modelNames, percent, reportVerdict, verdictName } from '../services/format';
+import { isUnifiedEngine, modelNames, percent, reportVerdict, verdictName } from '../services/format';
 
 export function Notice({ children, error = false, onClose }) {
   return <div className={`notice ${error ? 'notice-error' : ''}`} role={error ? 'alert' : 'status'}><Info size={19} aria-hidden="true" /><div>{children}</div>{onClose && <button className="icon-button" aria-label="Dismiss message" onClick={onClose}><X size={18} /></button>}</div>;
@@ -24,11 +24,11 @@ export function Verdict({ value, large = false }) {
   return <span className={`${large ? 'verdict-large' : 'verdict'} verdict-${(value || '').toLowerCase()}`}>{verdictName(value)}</span>;
 }
 export function ModelTable({ prediction }) {
-  if (prediction?.verdict_engine === 'face_ensemble') {
-    const scores = prediction.fusion?.input_scores || prediction.available_scores || {};
+  if (isUnifiedEngine(prediction?.verdict_engine)) {
+    const scores = prediction.available_scores || prediction.fusion?.input_scores || {};
     if (!Object.keys(scores).length) return null;
-    return <div className="table-scroll"><table className="model-table"><thead><tr><th scope="col">Ensemble input</th><th scope="col">Fake score</th></tr></thead>
-      <tbody>{modelNames.filter(([key]) => key !== 'deepguard').map(([key, name]) => <tr key={key}><th scope="row">{name}</th><td>{percent(scores[key])}</td></tr>)}</tbody>
+    return <div className="table-scroll"><table className="model-table"><thead><tr><th scope="col">Forensic signal</th><th scope="col">Fake score</th></tr></thead>
+      <tbody>{modelNames.map(([key, name]) => <tr key={key}><th scope="row">{name}</th><td>{percent(scores[key])}</td></tr>)}</tbody>
     </table></div>;
   }
   return <div className="table-scroll"><table className="model-table"><thead><tr><th scope="col">Model</th><th scope="col">Signal</th><th scope="col">Fake score</th><th scope="col">Reference threshold</th><th scope="col">Input</th></tr></thead><tbody>{modelNames.filter(([key]) => !['authenticity', 'portrait_context'].includes(key) || prediction?.[key]).map(([key, label]) => {

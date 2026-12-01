@@ -17,6 +17,7 @@ Architecture & Preprocessing:
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from typing import Any, Dict, Optional, Union
 
@@ -72,8 +73,19 @@ class CommunityForensicsViTDetector:
         options = {"cache_dir": str(self.cache_dir), "local_files_only": local_files_only}
         if model_name_or_path == REPO_ID:
             options["revision"] = MODEL_REVISION
-        self.processor = AutoImageProcessor.from_pretrained(model_name_or_path, **options)
-        self.model = ViTForImageClassification.from_pretrained(model_name_or_path, **options)
+        if not local_files_only and self.cache_dir.exists():
+            try:
+                offline = {**options, "local_files_only": True}
+                self.processor = AutoImageProcessor.from_pretrained(model_name_or_path, **offline)
+                self.model = ViTForImageClassification.from_pretrained(model_name_or_path, **offline)
+            except OSError:
+                os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+                self.processor = AutoImageProcessor.from_pretrained(model_name_or_path, **options)
+                self.model = ViTForImageClassification.from_pretrained(model_name_or_path, **options)
+        else:
+            os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+            self.processor = AutoImageProcessor.from_pretrained(model_name_or_path, **options)
+            self.model = ViTForImageClassification.from_pretrained(model_name_or_path, **options)
         self.image_head = None
         self.rvf10k_indices = None
         self.context_head = None
@@ -136,7 +148,7 @@ class CommunityForensicsViTDetector:
         image: Union[Image.Image, np.ndarray],
         *,
         face_crop: Optional[Image.Image] = None,
-        portrait_context: Optional[Image.Image] = None,
+        portrait_context: Optional[Union[Image.Image, torch.Tensor]] = None,
     ) -> Dict[str, Any]:
         """
         Classify a facial crop or image.
@@ -144,7 +156,7 @@ class CommunityForensicsViTDetector:
         Args:
             image: PIL image or an OpenCV grayscale, BGR or BGRA array.
             face_crop: Largest usable SCRFD crop, when available.
-            portrait_context: Frame for a single detected face. Group portraits use local crop context.
+            portrait_context: Portrait frame or its precomputed embedding, shared across face crops.
 
         Returns:
             Dict containing label, uncalibrated score, probabilities, and raw logit.
@@ -170,7 +182,7 @@ class CommunityForensicsViTDetector:
             views = [pil_img]
             if face_crop is not None and self.image_head is not None and self.image_head[0].shape[1] == 2:
                 views.append(visible_rgb(face_crop))
-            if self.context_head is not None and portrait_context is not None:
+            if self.context_head is not None and isinstance(portrait_context, Image.Image):
                 views.append(visible_rgb(portrait_context))
             features = self.image_features(views)
             logit = self.model.classifier(features[:1])[0, 0]
@@ -198,9 +210,9 @@ class CommunityForensicsViTDetector:
             scope = "face" if self.context_head is not None else "image"
             result["authenticity"] = self._score_head(self.image_head, self.rvf10k_indices, features, scope)
         if self.context_head is not None:
-            # The contextual head expects [frame, face]. Reuse the crop embedding for a group
-            # photo so a different person's pixels cannot determine this face's score.
-            pair = features[[-1, 0]]
+            # The head was fitted on [frame, face]. Each crop is paired with its own upload.
+            context = portrait_context if isinstance(portrait_context, torch.Tensor) else features[-1:]
+            pair = torch.cat((context, features[:1]))
             scope = "image_and_face" if portrait_context is not None else "face"
             result["portrait_context"] = self._score_head(self.context_head, self.context_family_indices, pair, scope)
         return result

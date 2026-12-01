@@ -31,7 +31,7 @@ from src.image_detection.inference import (
 )
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
-SPECIALIST_KEYS = ["authenticity", "efficientnet", "vit", "community_vit", "sbi", "hybrid_srm"]
+SPECIALIST_KEYS = ["authenticity", "portrait_context", "community_vit", "efficientnet"]
 
 
 def iter_dataset(dataset_dir: Path) -> Iterable[Dict[str, str]]:
@@ -223,16 +223,12 @@ class ExternalDatasetEvaluator:
                 # Individual model scores stored in separate columns
                 "score_authenticity": scores.get("authenticity"),
                 "label_authenticity": labels.get("authenticity"),
-                "score_efficientnet": scores.get("efficientnet"),
-                "score_vit": scores.get("vit"),
+                "score_portrait_context": scores.get("portrait_context"),
+                "label_portrait_context": labels.get("portrait_context"),
                 "score_community_vit": scores.get("community_vit"),
-                "score_sbi": scores.get("sbi"),
-                "score_hybrid_srm": scores.get("hybrid_srm"),
-                "label_efficientnet": labels.get("efficientnet"),
-                "label_vit": labels.get("vit"),
                 "label_community_vit": labels.get("community_vit"),
-                "label_sbi": labels.get("sbi"),
-                "label_hybrid_srm": labels.get("hybrid_srm"),
+                "score_efficientnet": scores.get("efficientnet"),
+                "label_efficientnet": labels.get("efficientnet"),
             }
             if "subset" in item:
                 record["subset"] = item["subset"]
@@ -272,7 +268,7 @@ class ExternalDatasetEvaluator:
                 subsets[record["subset"]].append(record)
         if subsets:
             summary["by_subset"] = {name: compute_production_metrics(rows) for name, rows in subsets.items()}
-        if records[0]["verdict_engine"] == "face_ensemble":
+        if records[0]["verdict_engine"] in ("face_ensemble", "unified_forensics"):
             eligible = [r for r in records if r["faces_detected"] and r["production_reason"] != "no_usable_face"]
             summary["face_gate"] = {
                 "no_face": sum(r["production_verdict"] == "NO_FACE" for r in records),
@@ -303,6 +299,21 @@ class ExternalDatasetEvaluator:
                 f"| {values['fpr_on_authentic_percent']:.2f}% (CI: {values['fpr_ci_95']}) "
                 f"| {values['conclusive_accuracy_percent']:.2f}% (CI: {values['conclusive_accuracy_ci_95']}) |"
             )
+
+        if "face_gate" in summary:
+            gate = summary["face_gate"]
+            faces = gate["images_with_usable_faces"]
+            lines.extend([
+                "",
+                "## Face detection and classification",
+                "",
+                f"The detector found no face in {gate['no_face']} uploads. All detected faces failed "
+                f"quality checks in {gate['all_faces_rejected']} more.",
+                "",
+                f"Of the {faces['total_images']} uploads with a usable face, "
+                f"{faces['strict_accuracy_percent']:.2f}% received the correct label, counting "
+                f"the {faces['inconclusive_count']} inconclusive results as misses.",
+            ])
 
         for category, model_results in summary["by_fake_category"].items():
             lines.extend([

@@ -1,28 +1,17 @@
-"""
-Image detection package for DeepFake-Forensics.
-Unified on EfficientNet-B0 and SCRFD.
-"""
+"""Deepfake image detection and forensic analysis package."""
 
-from src.image_detection.community_forensics_vit import CommunityForensicsViTDetector
-from src.image_detection.efficientnet_model import DeepfakeEfficientNetB0
-from src.image_detection.face_detector import SCRFDFaceDetector
-from src.image_detection.hybrid_srm_detector import (
-    HybridDeepfakeDetector,
-    HybridDeepfakeDetectorModel,
-    SRMLayer,
-)
-from src.image_detection.inference import DeepFakeInferenceEngine
-from src.image_detection.sbi_detector import SBIDetector
-from src.image_detection.vit_detector import ViTDetector
+from .community_forensics_vit import CommunityForensicsViTDetector
+from .efficientnet_model import DeepfakeEfficientNetB0
+from .face_detector import SCRFDFaceDetector
+from .face_ensemble import FaceEnsemble
+from .inference import DeepFakeInferenceEngine
+from .predict_efficientnet import load_efficientnet_model
 
 __all__ = [
     "CommunityForensicsViTDetector",
     "DeepfakeEfficientNetB0",
     "DeepFakeInferenceEngine",
-    "HybridDeepfakeDetector",
-    "HybridDeepfakeDetectorModel",
-    "SBIDetector",
+    "FaceEnsemble",
     "SCRFDFaceDetector",
-    "SRMLayer",
-    "ViTDetector",
+    "load_efficientnet_model",
 ]

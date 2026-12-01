@@ -181,23 +181,33 @@ class TestGradCAMModule(unittest.TestCase):
 
         # Test Fake face
         res_fake = pipeline.run_image(self.fake_img_path, save_artifacts=False)
-        if pipeline.engine.active_engine == "face_ensemble":
-            self.assertEqual(res_fake.final_prediction.label, "FAKE")
-            self.assertEqual(res_fake.predictions[0].reason, "combined_face_score")
-            self.assertIsNotNone(res_fake.predictions[0].gradcam_overlay_base64)
-        elif pipeline.engine.active_engine == "v4":
-            self.assertEqual(res_fake.final_prediction.label, "FAKE")
-            self.assertEqual(res_fake.predictions[0].reason, "face_specialists_agree_fake")
-            self.assertIsNotNone(res_fake.predictions[0].gradcam_overlay_base64)
-        elif pipeline.engine.active_engine == "v3":
-            self.assertEqual(res_fake.status, "success")
-            self.assertEqual(res_fake.predictions[0].label, "FAKE")
-            self.assertEqual(res_fake.predictions[0].verdict_reason, "specialist_threshold_exceeded")
-            self.assertEqual(res_fake.predictions[0].fusion["reason"], "model_disagreement")
-        else:
-            self.assertEqual(res_fake.status, "inconclusive")
-            self.assertEqual(res_fake.predictions[0].label, "INCONCLUSIVE")
-            self.assertEqual(res_fake.predictions[0].fusion["reason"], "model_disagreement")
+        self.assertEqual(res_fake.final_prediction.label, "FAKE")
+        self.assertEqual(res_fake.predictions[0].reason, None)
+        self.assertEqual(res_fake.predictions[0].verdict_reason, "unified_forensic_score")
+        self.assertIsNotNone(res_fake.predictions[0].gradcam_overlay_base64)
+
+    def test_08b_gradcam_matches_crop_size_and_non_empty_on_disagreement(self):
+        """Verify Grad-CAM heatmaps match crop dimensions and stay non-blank when ViT disagrees with EfficientNet-B0."""
+        import base64
+        import io
+
+        pipeline = ExplainabilityPipeline(device="cpu", colormap="turbo", alpha=0.5)
+        sample_fake = PROJECT_ROOT / "frontend" / "src" / "assets" / "fake-sample.png"
+        res = pipeline.run_image(sample_fake, save_artifacts=False)
+        pred = res.predictions[0]
+        self.assertEqual(pred.label, "FAKE")
+
+        def _decode(data_url: str) -> Image.Image:
+            return Image.open(io.BytesIO(base64.b64decode(data_url.split(",", 1)[1])))
+
+        crop_im = _decode(pred.face_crop_base64)
+        hm_im = _decode(pred.gradcam_heatmap_base64)
+        ov_im = _decode(pred.gradcam_overlay_base64)
+
+        self.assertEqual(hm_im.size, crop_im.size)
+        self.assertEqual(ov_im.size, crop_im.size)
+        hm_arr = np.asarray(hm_im, dtype=np.float32)
+        self.assertGreater(float(hm_arr.std()), 10.0, "Heatmap must not be a uniform blank image.")
 
     def test_09_cli_execution(self):
         """Verify CLI executes cleanly via python -m src.explainability.pipeline."""

@@ -1,10 +1,7 @@
-# ==============================================================================
-# SECRETS AND CREDENTIALS
-# ==============================================================================
+# Secrets and environment
 .env
 .env.*
 !.env.example
-
 *.pem
 *.key
 *.p12
@@ -13,9 +10,7 @@ secrets.json
 credentials.json
 service-account*.json
 
-# ==============================================================================
-# PYTHON ENVIRONMENT & CACHES
-# ==============================================================================
+# Python environment and caches
 .venv/
 .venv*/
 venv/
@@ -29,9 +24,7 @@ __pycache__/
 *.cache/
 matplotlib_cache/
 
-# ==============================================================================
-# EDITOR AND OS FILES
-# ==============================================================================
+# Editor and OS files
 .vscode/
 .idea/
 *.swp
@@ -42,48 +35,27 @@ matplotlib_cache/
 Thumbs.db
 desktop.ini
 
-# ==============================================================================
-# DATASETS & EXPERIMENTS
-# ==============================================================================
-evaluation_dataset/
-evaluation_results/
-experiments/
+# Local datasets and large downloads
 datasets/evaluation_benchmark/
 datasets/downloaded/
 datasets/raw/*
 !datasets/raw/.gitkeep
 datasets/processed/*
 !datasets/processed/.gitkeep
-
-# Exclude router dataset images while preserving manifest
 datasets/image_type_router/images/
-!datasets/image_type_router/manifest.csv
 
-# ==============================================================================
-# MODEL CHECKPOINTS & DOWNLOAD CACHES
-# ==============================================================================
-# Downloaded HuggingFace model hub caches (auto-downloadable via download_pretrained.py)
-models/huggingface/
+# Hugging Face cache for CommunityForensicsViT (populated by scripts/download_pretrained.py)
 models/community_forensics/
-models/image_type_encoder/.cache/
-models/deepguard/.cache/
 
-# Intermediate feature embeddings (can be regenerated from manifest)
-models/image_type_router/*.npz
-
-# Experimental & scratch checkpoints
+# Temporary checkpoints and logs
 checkpoints/
-models/experimental/
 *.ckpt
-
-# ==============================================================================
-# TEMPORARY LOGS, DEBUGGING & RUNTIME SESSIONS
-# ==============================================================================
 *.log
 logs/
 *.tmp
 tests/tmp*
 
+# Runtime outputs
 outputs/gradcam/*
 !outputs/gradcam/.gitkeep
 outputs/web_sessions/*
@@ -93,28 +65,8 @@ outputs/test_crops/*
 !outputs/test_crops/.gitkeep
 outputs/diagnostics/*
 !outputs/diagnostics/.gitkeep
-outputs/audit/
-outputs/authenticity_repair/
-outputs/detection_repair/
 
-# ==============================================================================
-# FRONTEND BUILDS & DEPENDENCIES
-# ==============================================================================
+# Frontend dependencies & Vite cache (keep frontend/dist for single-command deployment if built, or rebuild via npm run build)
 node_modules/
 **/node_modules/
-dist/
-**/dist/
 .vite/
-frontend/legacy_vanilla/
-
-# ==============================================================================
-# SCRATCH & TEMPORARY TOOLS
-# ==============================================================================
-.taste-skill/
-stitch_exports/
-scratch/
-frontendsample*.png
-.hyperframes/
-**/.hyperframes/
-
-

@@ -1,5 +1,5 @@
 import { jsPDF } from 'jspdf';
-import { explainVerdict, formatBytes, formatDate, modelNames, percent, readable, reportVerdict, verdictName } from './format';
+import { explainVerdict, formatBytes, formatDate, isUnifiedEngine, modelNames, percent, readable, reportVerdict, verdictName } from './format';
 
 // Use native PDF text and measured pages: browser screenshots can clip CSS grids
 // and split evidence images when a report spans more than one page.
@@ -7,7 +7,7 @@ export async function exportReportPdf(result) {
   const pdf = new jsPDF({ unit: 'mm', format: 'a4', compress: true });
   const outcome = reportVerdict(result);
   const hasFace = outcome !== 'NO_FACE';
-  const ensemble = result.active_verdict_engine === 'face_ensemble';
+  const ensemble = isUnifiedEngine(result.active_verdict_engine);
   const margin = 17;
   const width = 176;
   const bottom = 273;
@@ -92,14 +92,14 @@ export async function exportReportPdf(result) {
     if (!ensemble) line('Prediction', margin + 98, y, 9, muted);
     line('Fake score', margin + 142, y, 9, muted); y += 5;
     for (const [key, name] of modelNames) {
-      if (['authenticity', 'portrait_context', 'deepguard'].includes(key) && !face[key]) continue;
       room(11);
       const model = face[key];
-      const available = model && model.loaded !== false && model.score != null;
+      const scoreVal = face.available_scores?.[key] ?? model?.probabilities?.FAKE;
+      const available = scoreVal != null;
       pdf.setFillColor('#f0f3e9'); pdf.rect(margin, y, width, 10, 'F');
       line(name, margin + 3, y + 6.5, 9);
-      if (!ensemble) line(available ? verdictName(model.label) : 'Unavailable', margin + 98, y + 6.5, 9);
-      line(available ? percent(face.fusion?.input_scores?.[key] ?? model.probabilities?.FAKE) : '-', margin + 142, y + 6.5, 9); y += 11;
+      if (!ensemble) line(model?.label ? verdictName(model.label) : 'Unavailable', margin + 98, y + 6.5, 9);
+      line(available ? percent(scoreVal) : '-', margin + 142, y + 6.5, 9); y += 11;
     }
     y += 10;
     const visuals = [['Face crop', face.face_crop_base64], ['Grad-CAM attention', face.gradcam_heatmap_base64], ['Combined view', face.gradcam_overlay_base64]].filter(([, data]) => data);
@@ -114,15 +114,7 @@ export async function exportReportPdf(result) {
       y += 67;
     }
     if (face.box) paragraph(`Face bounds (x, y, width, height): ${face.box.join(', ')}.`, { size: 9, gap: 2 });
-    if (face.fusion?.policy) paragraph(`Decision policy: ${face.fusion.policy}`, { size: 9, gap: 2 });
-    if (face.combined_result?.votes) paragraph(`Supplementary votes: ${face.combined_result.votes.FAKE || 0} fake, ${face.combined_result.votes.REAL || 0} real. ${readable(face.combined_result.consensus)}.`, { size: 9 });
-    const router = face.shadow_routing;
-    if (router) {
-      room(42); heading('Routing diagnostics');
-      paragraph(`Image type: ${readable(router.image_type)}. Router score: ${percent(router.router_confidence)}.`, { size: 9, gap: 2 });
-      paragraph(`Mode: ${router.shadow_mode ? 'Shadow (does not change the image verdict)' : 'Production'}. Policy: ${readable(router.routing_policy)}.`, { size: 9, gap: 2 });
-      paragraph(`Selected specialists: ${router.selected_specialists?.join(', ') || 'Not available'}.`, { size: 9, gap: 2 });
-    }
+    if (face.fusion?.policy) paragraph(`Decision policy: ${readable(face.fusion.policy)}`, { size: 9 });
   }
   const total = pdf.getNumberOfPages();
   for (let page = 1; page <= total; page++) {

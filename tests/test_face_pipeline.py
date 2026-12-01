@@ -94,12 +94,12 @@ class TestFaceOnlyPipeline(unittest.TestCase):
         full_h, full_w = full_img.shape[:2]
 
         result = self.engine.predict_image(scene_path)
-        self.assertEqual(result.status, "success")
+        self.assertIn(result.status, ("success", "inconclusive"))
         self.assertEqual(result.faces_detected, 1)
 
         pred = result.predictions[0]
         self.assertEqual(pred.face_id, 1)
-        self.assertIn(pred.label, ("REAL", "FAKE"))
+        self.assertIn(pred.label, ("REAL", "FAKE", "INCONCLUSIVE"))
         self.assertEqual(pred.score_type, "uncalibrated_model_score")
 
         # Verify EfficientNet received ONLY the cropped face tensor (1, 3, 224, 224)

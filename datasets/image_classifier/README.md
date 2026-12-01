@@ -1,11 +1,22 @@
 # Face ensemble and image authenticity classifier
 
-The default face ensemble evaluates usable SCRFD crops. Its crop head learns from the training split, using original crops and a quality-80 JPEG view. A contextual head trained on the same project's development data adds portrait context for a single detected face. Logistic regression combines seven detector scores using 483 single-face validation images. The crop classifier used 2,293 training images. Both classification heads and the combiner share one deployed checkpoint. The test split is reserved for evaluation.
+The default face ensemble evaluates usable SCRFD crops. Its crop head learns from the training split, using original crops and a quality-80 JPEG view. A contextual head trained on the same project's development data pairs each usable crop with its portrait frame. Logistic regression combines seven detector scores using 483 single-face validation images. The crop classifier used 2,293 training images. Both classification heads and the combiner share one deployed checkpoint. The test split is reserved for evaluation.
 
 ```sh
 python scripts/train_face_ensemble.py datasets/image_classifier/manifest.csv
 python -m src.evaluation.evaluate_external_dataset datasets/image_classifier/test.csv --output-dir outputs/image_accuracy/face_ensemble
 ```
+
+## Face ensemble results
+
+The test manifest contains 875 images. SCRFD found no face in 242. All detected faces failed quality checks in another 63. The following comparison covers the same 570 uploads with at least one usable face at the default 0.60 threshold.
+
+| Detector | Correct | Real labeled fake | Fake labeled real | Inconclusive | Accuracy when classified |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Earlier v4 | 549 | 6 | 10 | 5 | 97.2% |
+| Face ensemble | 545 | 6 | 3 | 16 | 98.4% |
+
+Counting inconclusive results as misses gives 95.6% for the face ensemble and 96.3% for v4 on these images. The project-labeled fake cutout `frontend/samples/fake_face_sample.png` still receives a real verdict. The bundled `fake_sample.jpg`, `real_sample.jpg` and `trump.jpg` receive their labeled outcomes. [Evaluation report](../../outputs/image_accuracy/face_ensemble/report.md) · [Per-image results](../../outputs/image_accuracy/face_ensemble/predictions.csv)
 
 ## Earlier whole-image classifier
 
