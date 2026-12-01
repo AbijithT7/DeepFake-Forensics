@@ -11,6 +11,23 @@ app_port: 8000
 
 Face-first deepfake and AI-generated image detector with Grad-CAM explainability, served by FastAPI and a React web UI.
 
+## Screenshots
+
+| Landing & Sample Preview | Upload & Sample Selection |
+| :---: | :---: |
+| ![Landing Page](assets/screenshots/landing.png) | ![Analyze Upload Page](assets/screenshots/analyze.png) |
+
+| Analysis Result & Verdict | Grad-CAM Visual Evidence |
+| :---: | :---: |
+| ![Analysis Result](assets/screenshots/results.png) | ![Visual Evidence Grad-CAM](assets/screenshots/explainability.png) |
+
+<details>
+<summary>Diagnostics & Signal Breakdown</summary>
+
+![Diagnostics Page](assets/screenshots/diagnostics.png)
+
+</details>
+
 ## How It Works
 
 Each uploaded image passes through one unified forensic pipeline in `src/image_detection/inference.py`:
