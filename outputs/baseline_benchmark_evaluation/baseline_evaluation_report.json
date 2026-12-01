@@ -1,0 +1,90 @@
+{
+  "evaluation_name": "EfficientNet-B0 Baseline Benchmark Evaluation",
+  "evaluated_checkpoint": "C:\\Users\\prema\\Projects\\DeepFake-Forensics\\models\\efficientnet_b0_best.pth",
+  "checkpoint_sha256": "af2b1188a6c5e0d71039aab20110ba7c514fadeedf1b5f97b67bd60fb6c0bef7",
+  "checkpoint_modified": false,
+  "test_dataset_path": "C:\\Users\\prema\\Projects\\DeepFake-Forensics\\datasets\\benchmark\\test",
+  "device": "cpu",
+  "class_mapping": {
+    "fake": 0,
+    "real": 1
+  },
+  "canonical_classes": [
+    "FAKE",
+    "REAL"
+  ],
+  "total_images_evaluated": 306,
+  "real_images_count": 162,
+  "fake_images_count": 144,
+  "metrics": {
+    "accuracy_percent": 53.59,
+    "roc_auc_percent": 52.78,
+    "weighted": {
+      "precision_percent": 63.52,
+      "recall_percent": 53.59,
+      "f1_percent": 38.65
+    },
+    "macro": {
+      "precision_percent": 64.16,
+      "recall_percent": 50.73,
+      "f1_percent": 36.73
+    },
+    "per_class": {
+      "FAKE": {
+        "precision_percent": 75.0,
+        "recall_percent": 2.08,
+        "f1_percent": 4.05,
+        "support": 144
+      },
+      "REAL": {
+        "precision_percent": 53.31,
+        "recall_percent": 99.38,
+        "f1_percent": 69.4,
+        "support": 162
+      }
+    }
+  },
+  "confusion_matrix": {
+    "labels": [
+      "FAKE",
+      "REAL"
+    ],
+    "raw_matrix": [
+      [
+        3,
+        141
+      ],
+      [
+        1,
+        161
+      ]
+    ],
+    "true_negatives_fake_correct": 3,
+    "false_positives_fake_as_real": 141,
+    "false_negatives_real_as_fake": 1,
+    "true_positives_real_correct": 161
+  },
+  "tier_breakdown": {
+    "easy": {
+      "total_samples": 36,
+      "correct_samples": 0,
+      "accuracy_percent": 0.0
+    },
+    "hard": {
+      "total_samples": 36,
+      "correct_samples": 2,
+      "accuracy_percent": 5.56
+    },
+    "mid": {
+      "total_samples": 72,
+      "correct_samples": 1,
+      "accuracy_percent": 1.39
+    },
+    "real": {
+      "total_samples": 162,
+      "correct_samples": 161,
+      "accuracy_percent": 99.38
+    }
+  },
+  "limitations_and_leakage_warning": "A random image-level split is strictly a preliminary benchmark. The 960 fake images contain duplicate base identities that recur across easy, mid, and hard difficulty tiers, and real images lack subject identity metadata. High test accuracy on this partition does NOT demonstrate generalization to unseen identities."
+}
