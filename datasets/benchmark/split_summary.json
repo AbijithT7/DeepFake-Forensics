@@ -1,0 +1,24 @@
+{
+  "train": {
+    "real": 757,
+    "fake": 672,
+    "total": 1429
+  },
+  "valid": {
+    "real": 162,
+    "fake": 144,
+    "total": 306
+  },
+  "test": {
+    "real": 162,
+    "fake": 144,
+    "total": 306
+  },
+  "overall": {
+    "total_images": 2041,
+    "seed": 42,
+    "train_percent": 70.01,
+    "valid_percent": 14.99,
+    "test_percent": 14.99
+  }
+}

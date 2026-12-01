@@ -14,7 +14,6 @@ from typing import Dict, Optional, Union
 import torch
 import torch.nn.functional as F
 from PIL import Image
-from transformers import ViTForImageClassification, ViTImageProcessor
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -68,6 +67,14 @@ class ViTDetector:
         cache_dir: Optional[Union[str, Path]] = DEFAULT_VIT_CACHE_DIR,
         local_files_only: bool = False,
     ):
+        try:
+            from transformers import ViTForImageClassification, ViTImageProcessor
+        except ImportError as exc:
+            raise ImportError(
+                "The 'transformers' package is required to initialize ViTDetector. "
+                "Install it with 'pip install transformers' or use the primary EfficientNet-B0 model."
+            ) from exc
+
         self.device = torch.device(device) if device is not None else torch.device("cpu")
         self.processor = ViTImageProcessor.from_pretrained(
             model_name_or_path,
